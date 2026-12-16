@@ -1,0 +1,26 @@
+index=main sourcetype=XmlWinEventLog (source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" OR source="XmlWinEventLog:Security")
+| eval proc = lower(mvindex(split(coalesce(Image, ""), "\\"), -1))
+| eval cmd = lower(coalesce(CommandLine, ""))
+| eval task_xml = replace(coalesce(TaskContent, ""), "&lt;", "<")
+| eval task_xml = replace(task_xml, "&gt;", ">")
+| eval task_xml = replace(task_xml, "&amp;", "&")
+| eval xml = lower(task_xml)
+| eval suspicious = if(
+      (proc = "schtasks.exe" AND like(cmd, "%/create%") AND
+        (like(cmd, "%powershell%") OR like(cmd, "%iex%") OR like(cmd, "%frombase64string%")
+         OR like(cmd, "%-enc %") OR like(cmd, "%mshta%") OR like(cmd, "%rundll32%")
+         OR like(cmd, "%users\public%") OR like(cmd, "%appdata%") OR like(cmd, "%\temp%")
+         OR like(cmd, "%programdata%")))
+      OR
+      (EventCode = 4698 AND
+        (like(xml, "%powershell%") OR like(xml, "%mshta%") OR like(xml, "%rundll32%")
+         OR like(xml, "%users\public%") OR like(xml, "%appdata%") OR like(xml, "%\temp%")
+         OR like(xml, "%programdata%") OR like(xml, "%<hidden>true</hidden>%")))
+    , 1, 0)
+| where suspicious = 1
+| rex field=task_xml "(?i)<Command>(?<task_cmd>[^<]*)</Command>"
+| rex field=task_xml "(?i)<Arguments>(?<task_args>[^<]*)</Arguments>"
+| rex field=task_xml "(?i)<UserId>(?<task_user>[^<]*)</UserId>"
+| eval task_key = coalesce(TaskName, ProcessGuid, CommandLine)
+| table _time EventCode task_key TaskName task_cmd task_args task_user User Image CommandLine
+| sort - _time

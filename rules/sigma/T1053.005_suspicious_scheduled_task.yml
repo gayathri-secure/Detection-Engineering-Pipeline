@@ -1,0 +1,39 @@
+title: Suspicious Scheduled Task Creation
+id: 1b7e4c2a-6f3d-4a8e-b1c9-0d5e7f2a9b64
+status: experimental
+description: Detects scheduled task creation whose action runs PowerShell, an encoded or IEX command, a script host, or a binary from a user-writable directory. The task XML branch (Security 4698) is implemented in the Splunk query because Sigma rules use a single log source.
+references:
+  - https://attack.mitre.org/techniques/T1053/005/
+  - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1053.005/T1053.005.md
+author: Gayatri
+date: 2026/12/16
+tags:
+  - attack.persistence
+  - attack.privilege_escalation
+  - attack.t1053.005
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_image:
+    Image|endswith: '\schtasks.exe'
+  selection_create:
+    CommandLine|contains: '/create'
+  selection_payload:
+    CommandLine|contains:
+      - 'powershell'
+      - 'iex'
+      - 'frombase64string'
+      - '-enc '
+      - 'mshta'
+      - 'rundll32'
+      - 'users\public'
+      - 'appdata'
+      - '\temp'
+      - 'programdata'
+  condition: selection_image and selection_create and selection_payload
+falsepositives:
+  - Software updaters and installers that register tasks running PowerShell
+  - Management and monitoring agents
+  - Legitimate administrative scripts and scheduled maintenance jobs
+level: medium

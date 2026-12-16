@@ -1,0 +1,46 @@
+title: Ingress Tool Transfer via Built-in Download Utilities
+id: 9c3f1b6e-2a4d-4f7b-8e1c-5d9a0f2b7c34
+status: experimental
+description: Detects built-in Windows utilities (certutil, curl, bitsadmin) used to download a remote file from an HTTP or HTTPS URL. These signed binaries are commonly abused as downloaders to bypass application control.
+references:
+  - https://attack.mitre.org/techniques/T1105/
+  - https://lolbas-project.github.io/
+author: Gayatri
+date: 2026/12/08
+tags:
+  - attack.command_and_control
+  - attack.t1105
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_image:
+    Image|endswith:
+      - '\certutil.exe'
+      - '\curl.exe'
+      - '\bitsadmin.exe'
+  selection_url:
+    CommandLine|contains:
+      - 'http://'
+      - 'https://'
+  selection_certutil:
+    CommandLine|contains:
+      - '-urlcache'
+      - '/urlcache'
+      - '-verifyctl'
+      - '/verifyctl'
+  selection_curl:
+    CommandLine|contains:
+      - ' -o '
+      - '--output'
+      - ' -O '
+      - '--remote-name'
+  selection_bitsadmin:
+    CommandLine|contains:
+      - '/transfer'
+  condition: selection_image and selection_url and (selection_certutil or selection_curl or selection_bitsadmin)
+falsepositives:
+  - Administrative certificate and CRL retrieval with certutil
+  - Developer or administrator use of curl to fetch installers and scripts
+  - Software deployment through BITS jobs
+level: medium

@@ -1,0 +1,20 @@
+index=main sourcetype=XmlWinEventLog source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=13
+| eval proc = lower(mvindex(split(coalesce(Image, ""), "\\"), -1))
+| eval object = lower(coalesce(TargetObject, ""))
+| eval details = lower(coalesce(Details, ""))
+| where like(object, "%\\microsoft\\windows\\currentversion\\run%") OR like(object, "%\\microsoft\\windows\\currentversion\\policies\\explorer\\run%")
+| eval writer_hit = if(proc IN ("powershell.exe", "pwsh.exe", "reg.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe"), 1, 0)
+| eval value_hit = if(
+      like(details, "%powershell%") OR like(details, "%pwsh%") OR like(details, "%iex%")
+      OR like(details, "%frombase64string%") OR like(details, "%downloadstring%")
+      OR like(details, "%webclient%") OR like(details, "%wscript%") OR like(details, "%cscript%")
+      OR like(details, "%mshta%") OR like(details, "%rundll32%") OR like(details, "%regsvr32%")
+      OR like(details, "%cmd /c%") OR like(details, "%-enc %") OR like(details, "%-windowstyle hidden%")
+      OR like(details, "%-w hidden%") OR like(details, "%appdata%") OR like(details, "%temp%")
+      OR like(details, "%userprofile%") OR like(details, "%programdata%")
+      OR like(details, "%\\appdata%") OR like(details, "%\\users\\public%")
+      OR like(details, "%\\temp%") OR like(details, "%\\programdata%")
+      OR like(details, "%\\downloads%") OR like(details, "%\\desktop%"), 1, 0)
+| where writer_hit = 1 OR value_hit = 1
+| table _time EventCode User ProcessGuid Image TargetObject Details writer_hit value_hit
+| sort - _time

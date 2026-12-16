@@ -1,0 +1,23 @@
+index=main sourcetype=XmlWinEventLog source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational"
+| eval proc = lower(mvindex(split(Image, "\\"), -1)), cmd = lower(CommandLine)
+| where proc IN ("certutil.exe", "curl.exe", "bitsadmin.exe")
+| eval tool = case(
+    proc="certutil.exe" AND (like(cmd, "%-urlcache%") OR like(cmd, "%/urlcache%") OR like(cmd, "%-verifyctl%") OR like(cmd, "%/verifyctl%")), "certutil",
+    proc="curl.exe" AND (like(cmd, "% -o %") OR like(cmd, "%--output%") OR like(cmd, "%--remote-name%")), "curl",
+    proc="bitsadmin.exe" AND like(cmd, "%/transfer%"), "bitsadmin")
+| where EventCode IN (1, 3, 11, 22)
+| eval is_launch = if(EventCode = 1 AND isnotnull(tool) AND (like(cmd, "%http://%") OR like(cmd, "%https://%")), 1, 0)
+| stats max(is_launch) as download_flag
+        values(eval(if(EventCode = 1, CommandLine, null()))) as launched_with
+        values(eval(if(EventCode = 22, QueryName, null()))) as dns_query
+        values(eval(if(EventCode = 3, DestinationHostname, null()))) as dest_host
+        values(eval(if(EventCode = 3, DestinationIp, null()))) as dest_ip
+        values(eval(if(EventCode = 3, DestinationPort, null()))) as dest_port
+        values(eval(if(EventCode = 11, TargetFilename, null()))) as file_written
+        min(_time) as first_seen
+        max(_time) as last_seen
+  by ProcessGuid, User, Image
+| where download_flag = 1
+| convert ctime(first_seen) ctime(last_seen)
+| table first_seen last_seen User Image launched_with dns_query dest_host dest_ip dest_port file_written
+| sort - first_seen

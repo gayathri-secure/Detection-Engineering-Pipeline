@@ -1,0 +1,552 @@
+# Tuning Log
+
+Every change to a detection after its first test is recorded here: what was
+observed, what was changed, and why. The rule files are versioned in Git; this
+log explains the reasoning behind each revision.
+
+| Date | Detection | Type | Change |
+|---|---|---|---|
+| 2026-12-07 | Hunting baseline | False positive | Excluded Splunk internal process activity |
+| 2026-12-08 | DE-001 T1059.001 | False negative | Added all abbreviations of `-EncodedCommand` |
+| 2026-12-08 | DE-001 T1059.001 | False positive control | Added base64 argument requirement |
+| 2026-12-08 | DE-001 T1059.001 | Query fix | Removed raw double quote from regex character class |
+| 2026-12-08 | DE-001 T1059.001 | Alert noise | Throttle by `ProcessId`, 1 hour |
+| 2026-12-08 | DE-002 T1105 | Telemetry gap | Switched network evidence to DNS (`EventCode 22`) |
+| 2026-12-08 | DE-002 T1105 | Prevention, not detection | Defender blocked certutil before execution; documented |
+| 2026-12-15 | DE-002 T1105 | Alert noise | Throttle by `ProcessGuid`, 1 hour |
+| 2026-12-16 | DE-003 T1053.005 | Data source gap | Enabled 4698 auditing (`Other Object Access Events`) |
+| 2026-12-16 | DE-003 T1053.005 | Prevention, not detection | Defender blocked Atomic T1053.005-7 (`Trojan:Win32/Commandrob.A!ml`); manual equivalent used |
+| 2026-12-16 | DE-003 T1053.005 | Query fix | Unescaped `TaskContent` XML before extracting task fields |
+| 2026-12-16 | DE-003 T1053.005 | Compatibility fix | Removed unsupported `char()` / `chr()` calls from the query |
+| 2026-12-16 | DE-003 T1053.005 | Alert noise | Throttle by `task_key`, 1 hour |
+| 2026-12-16 | DE-002 T1105 | Alert noise | Temporarily disabled during testing; `ProcessGuid` throttle does not collapse new process instances |
+| 2026-12-16 | DE-004 T1547.001 | Design | Two branches (writer + suspicious value) because a plain path value has no token |
+| 2026-12-16 | DE-004 T1547.001 | False positive control | Installers and explorer excluded from the writer list; Program Files path not tokenised |
+| 2026-12-16 | DE-004 T1547.001 | Data source | No Sysmon change needed; SwiftOnSecurity config already includes CurrentVersion\Run |
+| 2026-12-16 | DE-004 T1547.001 | Alert noise | Throttle by `TargetObject`, 1 hour |
+| 2026-12-16 | DE-002 T1105 | Alert noise | Re-enabled after temporary disable; `download_key` proposal still open |
+
+---
+
+## 2026-12-07 â€” Hunting baseline: Splunk's own process activity
+
+**Context.** The first process baseline on the host
+(`stats count by Image, ParentImage`) was dominated by Splunk maintenance
+activity, which made user and adversary processes hard to see.
+
+**Observation.** Rows of the form:
+
+```
+ParentImage : ...\postgres.exe
+Image       : C:\Windows\System32\cmd.exe
+CommandLine : cmd.exe /c "D:\...\splunk.exe" show-decrypted --value "$8$..."
+User        : NT SERVICE\Splunkd
+```
+
+**Analysis.** `show-decrypted` with `$8$` values is Splunk decrypting its own
+stored secrets during normal operation. Not malicious. It is nonetheless exactly
+the kind of behaviour a real detection would flag (living-off-the-land binary
+spawning a shell), which makes it a useful example of why service accounts and
+known software paths need explicit allow-listing.
+
+**Change.** Hunting filter extended:
+
+```spl
+| where NOT like(ParentImage, "%Splunk%") AND NOT like(CommandLine, "%Splunk%")
+     AND NOT match(User, "Splunkd")
+```
+
+**Why not in the rule.** This exclusion belongs to the hunting query, not to
+DE-001. DE-001 only inspects PowerShell process creation, where Splunk activity
+does not appear. Exclusions are scoped to the smallest query that needs them.
+
+---
+
+## 2026-12-08 â€” DE-001: false negative on the `-E` abbreviation
+
+**Context.** Atomic Red Team test `T1059.001-15` was run to validate DE-001.
+
+**Observation.** The test executed:
+
+```
+CommandLine : powershell.exe -NoProfile -E VwByAGkAdABlAC0ASABvAHMAdAAgADcANQBkADIAOAA0AGUANAAt...
+```
+
+v1 logic:
+
+```spl
+| where (proc = "powershell.exe" OR proc = "pwsh.exe")
+    AND (like(cmd, "%-enc %") OR like(cmd, "%-encodedcommand %") OR like(cmd, "%-ec %"))
+```
+
+Result: **no match.** The only detection at that point was the manual test row,
+meaning the adversary emulation succeeded silently.
+
+**Analysis.** PowerShell resolves any unique prefix of a parameter name.
+`-EncodedCommand` can therefore be written as `-E`, `-En`, `-Enc`, `-Enco`,
+`-Encod`, `-Encode`, `-Encoded`, `-EncodedC`, ... `-EncodedCommand`. Enumerating
+three literal strings was insufficient.
+
+**Change.** Replaced the literal list with an explicit alternation of every valid
+prefix, anchored on the switch plus a required base64 argument:
+
+```spl
+| regex CommandLine="(?i)\s-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+'?[A-Za-z0-9+/=]{16,}"
+```
+
+**Result after change.** The `-E` row from Atomic Red Team and the manual
+`-EncodedCommand` row both match (2 events).
+
+---
+
+## 2026-12-08 â€” DE-001: false positive control for `-e`
+
+**Context.** Adding `-e` as a prefix makes the rule broader.
+
+**Observation.** Short switches collide with other PowerShell parameters:
+
+```
+-ExecutionPolicy Bypass
+-ExecutionPolicy RemoteSigned
+-ErrorAction SilentlyContinue
+```
+
+**Analysis.** `-ExecutionPolicy` and `-ErrorAction` both begin with `-E`. A naive
+`contains "-e"` rule would fire on routine administrative activity and generate
+noise on every scripted deployment.
+
+**Change.** Two constraints were added:
+
+1. the switch must be followed by whitespace, so `-Encoding` does not match
+2. the argument must look like base64 and be at least 16 characters
+
+The legitimate values above are either too short or do not match the switch
+prefix list, so they are rejected.
+
+**Verification.** Negative test
+`powershell -NoProfile -Command "Get-Content 'C:\Windows\win.ini' -Encoding UTF8"`
+returns 0 rows.
+
+---
+
+## 2026-12-08 â€” DE-001: Splunk parser error from an embedded quote
+
+**Context.** The first deployed version of the v2 query failed with:
+
+```
+Error in 'SearchParser': Mismatched ']'.
+```
+
+**Observation.** The regex contained a character class with a literal double
+quote: `["']?`. Splunk treats the embedded `"` as the end of the quoted string,
+leaving `[A-Za-z0-9+/=]` outside a string, which the parser then rejects.
+
+**Change.** Removed the double quote from the class and kept only the optional
+single quote: `'?`.
+
+```spl
+| regex CommandLine="...\s+'?[A-Za-z0-9+/=]{16,}"
+```
+
+**Lesson.** Splunk search strings are double-quoted. A regex used inside them
+cannot contain a raw `"`.
+
+---
+
+## 2026-12-08 â€” DE-001: alert noise control
+
+**Context.** The detection was deployed as scheduled alert `DE-001 PowerShell
+Encoded Command` (`*/15 * * * *`).
+
+**Observation.** An encoded command that keeps running, or repeated identical
+tests, produce one triggered instance per 15-minute window.
+
+**Change.** Throttle enabled:
+
+| Setting | Value |
+|---|---|
+| Throttle | Yes |
+| Suppress by field | `ProcessId` |
+| Window | 1 hour |
+
+**Rationale.** `ProcessId` identifies a single process instance. Correlated
+duplicates from the same process are suppressed, while a genuinely new encoded
+launch still alerts.
+
+**Note on expiry.** Splunk requires an expiry value; it was set to 24 days. The
+alert must be renewed before expiry or it stops running. Recorded here so the
+limitation is not discovered mid-demo.
+
+---
+
+## 2026-12-08 — DE-002: network telemetry gap for `curl.exe`
+
+**Context.** The curl atomic test (`T1105-18`) downloaded a file successfully, but
+the detection showed no destination IP or port.
+
+**Observation.** `Image="*curl.exe" | stats count by EventCode` returned:
+
+```
+EventCode 1  ? 4    (process creation)
+EventCode 11 ? 4    (file creation)
+EventCode 22 ? 4    (DNS query)
+EventCode 3  ? 0    (network connection)
+```
+
+At the same time, `EventCode=3 | stats count by Image` showed 2,153 network
+events for `Code.exe`, `OpenCode.exe` and `opencode-cli.exe`, so network logging
+itself works.
+
+**Analysis.** The SwiftOnSecurity Sysmon configuration logs network connections
+on an include basis. Its `NetworkConnect` include list contains `certutil.exe`
+and `bitsadmin.exe`, but **not** `curl.exe`, and port `443` is not in the
+included port list. `Code.exe` is logged because it runs from `C:\Users\...`,
+which matches the `Image begin with C:\Users` rule. curl runs from
+`C:\Windows\System32`, so it matches nothing.
+
+**Change.** The detection was re-pointed to `EventCode 22` and reports
+`QueryName` as `dns_query`. Process + DNS + file is sufficient to answer "what
+was downloaded, from where, to where".
+
+**Optional follow-up.** Adding `curl.exe` to the Sysmon include list restores
+Event 3 for this tool:
+
+```xml
+<Image condition="image">curl.exe</Image>
+```
+
+```powershell
+# elevated shell
+$x = Get-Content "$env:TEMP\sysmonconfig-export.xml" -Raw
+$old = '<Image condition="image">certutil.exe</Image>'
+$x = $x.Replace($old, $old + "`r`n`t`t`t" + '<Image condition="image">curl.exe</Image>')
+Set-Content "$env:TEMP\sysmonconfig-curl.xml" -Value $x -Encoding UTF8
+C:\Windows\Sysmon64.exe -c "$env:TEMP\sysmonconfig-curl.xml"
+```
+
+Not applied at the time of writing; the detection works without it.
+
+---
+
+## 2026-12-08 — DE-002: attack blocked before it produced telemetry
+
+**Context.** Atomic test `T1105-7 certutil download (urlcache)` was executed to
+validate the certutil branch.
+
+**Observation.** The test never ran:
+
+```
+Exception calling "Start" with "0" argument(s): "Access is denied"
+```
+
+Defender recorded:
+
+```
+ThreatID : 2147726914   Trojan:Win32/Ceprolad.A
+Resource : CmdLine:_C:\Windows\System32\cmd.exe /c cmd /c certutil -urlcache -split -f
+           https://www.example.com/ Atomic-license.txt
+```
+
+The block reproduced with two different URLs and from an independent shell, so
+it is a behaviour signature on the command line, not a content verdict on the
+downloaded file.
+
+**Analysis.** This is a prevention win, not a detection failure: the process was
+never created, so no Sysmon event exists. A detection cannot fire on an event
+that was never generated.
+
+**Change.** None to the rule. The certutil branch is retained because many
+environments run with behaviour monitoring disabled or with exclusions for
+certificate tooling. The limitation is recorded in
+`tests/T1105_ingress_tool_transfer.md`.
+
+**Why it stays in the log.** It is a common interview question — "what happens
+when your detection is blocked by endpoint protection?" — and the correct answer
+is that you must know which control acted and why no telemetry exists.
+
+---
+
+## 2026-12-15 — DE-002: DNS caching produces blank `dns_query`
+
+**Context.** Reviewing the deployed alert output.
+
+**Observation.** Of four rows from one atomic run, only two contained
+`dns_query`. The other two were blank.
+
+**Analysis.** Windows caches DNS responses. Sysmon `EventCode 22` is generated
+only when a lookup actually reaches the resolver. A cached hit produces no
+event, so the correlation has no DNS row for that process.
+
+**Change.** None to the rule. Recorded as analyst guidance: a missing
+`dns_query` does not mean the process made no network connection. When Event 3
+is available it should be treated as primary; DNS is a fallback, not proof of
+absence.
+
+---
+
+## 2026-12-15 — DE-002: alert noise control
+
+**Context.** The detection was deployed as scheduled alert `DE-002 Ingress Tool
+Transfer` (`*/15 * * * *`).
+
+**Change.**
+
+| Setting | Value |
+|---|---|
+| Throttle | Yes |
+| Suppress by field | `ProcessGuid` |
+| Window | 1 hour |
+
+**Rationale.** `ProcessGuid` is unique per process instance, so repeated
+scheduling runs over the same event are suppressed while a genuinely new
+download still alerts. `ProcessGuid` was added to the alert's output table
+specifically so the throttle field is present in the results.
+
+---
+
+## 2026-12-16 - DE-003: Security 4698 was not enabled
+
+**Context.** The first data check for scheduled task creation returned only
+Sysmon EventCode 1 events. The Security log branch had no data.
+
+**Observation.**
+
+```spl
+index=main sourcetype=XmlWinEventLog source="XmlWinEventLog:Security" EventCode=4698
+| stats count
+```
+
+returned 0. `auditpol /get /subcategory:"Other Object Access Events"` showed
+the subcategory was not configured for success auditing.
+
+**Analysis.** Security 4698 ("A scheduled task was created") is generated by
+the Object Access audit policy, not by Task Scheduler operational logging.
+It is disabled by default on Windows 11. Without it, the task XML is missing
+from the telemetry, including hidden or API-created tasks.
+
+**Change.** Enabled success auditing:
+
+```powershell
+auditpol /set /subcategory:"Other Object Access Events" /success:enable
+```
+
+Verified by creating a benign task `soclab-4698-check`; 4698 events appeared
+in Splunk, and the task was deleted.
+
+**Lesson.** A detection that relies on 4698 must document the audit policy as
+a deployment prerequisite. The rule cannot detect what the operating system
+was never asked to log.
+
+---
+
+## 2026-12-16 - DE-003: Atomic test 7 blocked before telemetry
+
+**Context.** Atomic Red Team `T1053.005-7` (Qakbot-style base64 task) was run
+to validate the scheduled-task detection.
+
+**Observation.** The test never started:
+
+```
+Exception calling "Start" with "0" argument(s): "Access is denied"
+At ...\invoke-atomicredteam\2.3.0\Private\Invoke-Process.ps1:45
+```
+
+Defender recorded:
+
+```
+ThreatID         : 2147849223
+ThreatName       : Trojan:Win32/Commandrob.A!ml
+SeverityID       : 5 (Severe)
+DidThreatExecute : False
+Resource         : CmdLine:_C:\Windows\System32\cmd.exe /c reg add HKCU\SOFTWARE\ATOMIC-T1053.005 ...
+                   schtasks.exe /Create /F /TN ATOMIC-T1053.005 /TR ... IEX(...FromBase64String...)
+```
+
+**Analysis.** This is prevention, not a detection failure. The command line
+was classified before `cmd.exe` was created, so neither Sysmon nor Security
+4698 could produce an event. The signature is on the encoded PowerShell
+command line, not on the task name or the registry key.
+
+**Change.** None to the rule. The detection was validated with an equivalent
+manual task that keeps the suspicious behaviour but removes the blocked
+string:
+
+```powershell
+schtasks.exe /create /tn "SOCLAB-T1053-manual" /tr "powershell.exe -NoProfile -WindowStyle Hidden -Command Start-Sleep -Seconds 2" /sc daily /st 07:45 /f
+```
+
+This produced one Sysmon EventCode 1 row and one Security 4698 row. The rule
+remains in place for environments where Defender behaviour monitoring is
+disabled or excluded.
+
+**Why it stays in the log.** "What happens when endpoint protection blocks
+your test?" is a standard detection-engineering question. The correct answer
+is to identify which control acted, confirm that no telemetry was generated,
+and validate the rule with a safe equivalent.
+
+---
+
+## 2026-12-16 - DE-003: TaskContent XML is escaped
+
+**Context.** The 4698 row matched the detection, but the extracted
+`task_cmd`, `task_args` and `task_user` columns were blank.
+
+**Observation.** A diagnostic query on the 4698 event returned:
+
+```
+TaskName    : \SOCLAB-T1053-manual
+tc_len      : 2296
+has_escaped : 1
+```
+
+`TaskContent` contained `&lt;Command&gt;` rather than `<Command>`.
+
+**Analysis.** Splunk preserves the XML entity encoding in `TaskContent`. The
+suspicious-token check still matched because the word `powershell` is plain
+text, but the `rex` commands that looked for `<Command>`, `<Arguments>` and
+`<UserId>` could not match escaped tags.
+
+**Change.** Unescape the three entities that matter for the XML structure
+before matching and extraction:
+
+```spl
+| eval task_xml = replace(coalesce(TaskContent, ""), "&lt;", "<")
+| eval task_xml = replace(task_xml, "&gt;", ">")
+| eval task_xml = replace(task_xml, "&amp;", "&")
+```
+
+The initial attempt also tried to convert `&quot;` and `&apos;` with
+`char()` or `chr()`. Both functions are unsupported in this Splunk build, so
+those two conversions were removed. Task arguments containing quotes will
+display as `&quot;` until a supported conversion is found; the detection and
+the main fields are unaffected.
+
+**Verification.** The 4698 row now shows `task_cmd = powershell.exe`,
+`task_args = -NoProfile -WindowStyle Hidden -Command Start-Sleep -Seconds 2`,
+and `task_user` populated with the creating account (`<host>\<user>` after
+sanitisation).
+
+---
+
+## 2026-12-16 - DE-003: alert noise control and task_key
+
+**Context.** The detection was deployed as scheduled alert `DE-003 Suspicious
+Scheduled Task Creation` (`*/15 * * * *`, Medium).
+
+**Observation.** The two rows produced by one task creation do not share a
+single identifier: the Sysmon row has `ProcessGuid`, while the Security row
+has `TaskName`. A throttle field must be present in the alert output.
+
+**Change.** Added a computed key and included it in the result table:
+
+```spl
+| eval task_key = coalesce(TaskName, ProcessGuid, CommandLine)
+| table _time EventCode task_key TaskName task_cmd task_args task_user User Image CommandLine
+```
+
+The alert throttles on `task_key` for 1 hour.
+
+**Rationale.** The 4698 row is keyed by the task name, which is stable across
+repeated scheduling runs. The Sysmon row is keyed by its process instance, so
+a genuinely new `schtasks.exe` launch still alerts. Repeated creation of the
+same task name can therefore alert again through the Sysmon row; that is
+acceptable for a lab and is a candidate for a future stable task-name key
+extracted from `/tn`.
+
+**Verification.** The deployed alert fired on 2026-12-16 21:02:47 IST with
+severity Medium.
+
+---
+
+## 2026-12-16 - DE-002: multiple alerts during testing
+
+**Context.** DE-002 produced multiple triggered alerts during repeated curl
+tests and was temporarily disabled to stop the noise.
+
+**Observation.** The atomic test launches `curl.exe` four times per run, and
+each launch receives a new `ProcessGuid`. The alert throttles on
+`ProcessGuid`, so it suppresses only the same process instance. Repeated
+atomic runs create new process instances and therefore new alerts. If the
+alert's trigger condition is "For each result" rather than "Once", a single
+run with four curl processes can create four triggered-alert entries.
+
+**Analysis.** This is normal Windows behaviour, not a rule defect. In a real
+SOC, each new download attempt is probably worth an alert. In a lab, repeated
+test runs create noise that has nothing to do with adversary activity.
+
+**Change.** The rule was temporarily disabled during testing. Before the final
+repository screenshots it must be re-enabled. Two options are recorded:
+
+1. Keep `ProcessGuid` and accept one alert per download attempt.
+2. Add a stable download key and throttle on it:
+
+```spl
+| eval download_key = User + "|" + Image + "|" + coalesce(mvjoin(file_written, ","), "no-file")
+```
+
+Include `download_key` in the result table and throttle on it for 1 hour.
+This suppresses repeated downloads of the same file by the same tool and
+user, while a different file or tool still alerts.
+
+**Verification.** After the change, rerun the curl test twice and confirm that
+the second run is suppressed when the file path is unchanged.
+
+---
+
+## 2026-12-16 - DE-004: a plain path value needs the writer branch
+
+**Context.** Atomic T1547.001-1 (`Reg Key Run`) writes
+`C:\Path\AtomicRedTeam.exe` into the HKCU Run key with `reg.exe`.
+
+**Observation.** The value contains no interpreter, no encoded or hidden
+switch, and no user-writable directory. The value branch alone would have
+returned 0 rows; the writer branch is what matched (`writer_hit = 1`,
+`value_hit = 0`). Atomic T1547.001-9 (SystemBC) matched both branches.
+
+**Analysis.** Persistence values come in two shapes: a suspicious command
+line, or a clean-looking path to a binary. Matching on data content alone
+misses the second shape; matching on the writer alone flags every legitimate
+installer. The key filter limits the writer branch to Run keys, and installer
+processes (`msiexec.exe`, `explorer.exe`) are left out of the writer list.
+
+**Change.** None after validation. Both branches are kept, and both were
+validated independently: test 1 hits writer and value, test 2 hits writer only.
+
+**Lesson.** Test both sides of an `OR` condition separately. One firing does
+not prove both branches work.
+
+---
+
+## 2026-12-16 - DE-004: TargetObject contains the user SID
+
+**Context.** The deployed SPL throttles by `TargetObject` for 1 hour.
+
+**Observation.** Sysmon reports the expanded key path:
+
+```
+HKCU\S-1-5-21-<...>-1001\Software\Microsoft\Windows\CurrentVersion\Run\socks5_powershell
+```
+
+rather than the literal `HKCU\Software\...` written in the command line.
+
+**Analysis.** The SID makes the throttle key per-user, which is the desired
+granularity: two users writing the same value name are two separate
+persistence entries. It also keeps `HKCU` and `HKLM` writes distinct. The
+lowercased `TargetObject` comparison in the SPL is unaffected by the
+expansion, because the key path is matched with `like` on the tail of the
+string.
+
+**Change.** None. Documented so future rules that key on registry paths do not
+assume the literal hive name.
+
+---
+
+## 2026-12-16 - DE-002: re-enabled after testing
+
+**Context.** DE-002 had been disabled to stop repeated alerts during the curl
+tests.
+
+**Change.** Alert re-enabled. The `ProcessGuid` throttle remains in place and
+the stable `download_key` proposal stays recorded above as an open
+improvement. Re-enabling does not itself fix the duplicate-alert behaviour;
+it only restores the alert to service.

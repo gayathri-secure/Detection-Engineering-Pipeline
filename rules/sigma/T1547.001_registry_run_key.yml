@@ -1,0 +1,63 @@
+title: Run Key Persistence via Registry Modification
+id: 7d2f9a4c-3e8b-4c1a-9f6d-1b5e8a2c4d73
+status: experimental
+description: Detects modification of Windows Run/RunOnce registry keys by script interpreters or reg.exe, or values pointing to interpreters, encoded commands, or user-writable directories. T1547.001 Registry Run Keys persistence.
+references:
+  - https://attack.mitre.org/techniques/T1547/001/
+  - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1547.001/T1547.001.md
+author: Gayatri
+date: 2026/12/16
+tags:
+  - attack.persistence
+  - attack.privilege_escalation
+  - attack.t1547.001
+logsource:
+  category: registry_set
+  product: windows
+detection:
+  selection_key:
+    TargetObject|contains:
+      - '\Microsoft\Windows\CurrentVersion\Run'
+      - '\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run'
+  selection_writer:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\reg.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+      - '\mshta.exe'
+      - '\rundll32.exe'
+  selection_value:
+    Details|contains:
+      - 'powershell'
+      - 'pwsh'
+      - 'iex'
+      - 'frombase64string'
+      - 'downloadstring'
+      - 'webclient'
+      - 'wscript'
+      - 'cscript'
+      - 'mshta'
+      - 'rundll32'
+      - 'regsvr32'
+      - 'cmd /c'
+      - ' -enc '
+      - '-windowstyle hidden'
+      - '-w hidden'
+      - '%appdata%'
+      - '%temp%'
+      - '%userprofile%'
+      - '%programdata%'
+      - '\appdata\'
+      - '\users\public\'
+      - '\temp\'
+      - '\programdata\'
+      - '\downloads\'
+      - '\desktop\'
+  condition: selection_key and (selection_writer or selection_value)
+falsepositives:
+  - Software installers and updaters that register startup entries through reg.exe or PowerShell
+  - Administrative scripts and management agents
+  - Legitimate applications installed or updated in user-writable directories
+level: medium
