@@ -26,6 +26,10 @@ log explains the reasoning behind each revision.
 | 2026-12-16 | DE-004 T1547.001 | Alert noise | Throttle by `TargetObject`, 1 hour |
 | 2026-12-16 | DE-002 T1105 | Alert noise | Re-enabled after temporary disable; `download_key` proposal still open |
 | 2026-12-17 | DE-004 T1547.001 | Cleanup | Atomic cleanup left `socks5_powershell` in HKCU Run; window flashed at logon until removed manually |
+| 2026-12-17 | DE-005 T1218.011 | Validation | Three positive branches and one negative; scriptlet variant blocked by Defender (`ThreatID 2147725444`) |
+| 2026-12-17 | DE-005 T1218.011 | Alert noise | Added `target_key` (dll_arg, fallback CommandLine) for throttling |
+| 2026-12-17 | DE-002, DE-003, DE-005 | Scheduling defect | Missing alert time range made the scheduled searches scan all time and re-fire on old events |
+| 2026-12-17 | DE-001 to DE-005 | Alert noise | `alert.suppress.fields` not set, so throttling was whole-alert instead of per field |
 
 ---
 
@@ -583,3 +587,98 @@ reboot was silent. No change to the rule or to DE-004.
 **Lesson.** A persistence test closes only when the host is back at
 baseline. Re-check the Run key, `RunOnce` and scheduled tasks; "cleanup
 command was run" is not the same as "the value is gone".
+
+---
+
+## 2026-12-17 - DE-002, DE-003, DE-005: alerts had no time range
+
+**Context.** The Triggered Alerts page showed 16 entries on 2026-12-17.
+DE-002 and DE-003 were firing in pairs at 10:42, 12:54, 15:06 and 18:24 with
+no new attacker activity; DE-005 fired at 19:17:40 as intended.
+
+**Observation.** `Splunk/etc/apps/search/local/savedsearches.conf`:
+
+| Alert | `dispatch.earliest_time` | `dispatch.latest_time` |
+|---|---|---|
+| DE-001 | `-15m` | `now` |
+| DE-002 | *(absent)* | *(absent)* |
+| DE-003 | *(absent)* | *(absent)* |
+| DE-004 | `-15m` | `now` |
+| DE-005 | *(absent)* | *(absent)* |
+
+A saved search with no time range scans **all time** on every scheduled run.
+The alerts therefore re-evaluated the original test events every 15 minutes.
+The 1-hour alert-level throttle capped the repeat rate, and the irregular gaps
+(2h12, 3h18) match the laptop sleeping between runs.
+
+**Analysis.** Not a rule defect - every row found was a real event from the
+validation tests. The defect is in the alert configuration: the time range
+set in the search bar before "Save As Alert" was lost for DE-002, DE-003 and
+DE-005. DE-001 and DE-004 prove the setting persists when it is captured.
+
+**Change (required in the UI for each of DE-002, DE-003, DE-005).** Edit the
+alert, set **Time Range ? Last 15 minutes**, and save. The saved search must
+show `dispatch.earliest_time = -15m` and `dispatch.latest_time = now`.
+
+**Lesson.** Verify the saved configuration, not the screen used to create it:
+after every alert is saved, read `savedsearches.conf` and check the six keys
+`cron_schedule`, `dispatch.earliest_time`, `dispatch.latest_time`,
+`alert.suppress`, `alert.suppress.period`, `alert.suppress.fields`.
+
+---
+
+## 2026-12-17 - DE-001 to DE-005: throttle was whole-alert, not per field
+
+**Context.** Each alert was designed to throttle "for 1 hour by a key field"
+(`ProcessId`, `ProcessGuid`, `task_key`, `TargetObject`, `target_key`).
+
+**Observation.** None of the five alert stanzas in `savedsearches.conf`
+contain `alert.suppress.fields`. `alert.suppress = 1` and
+`alert.suppress.period` are present, so the alerts do suppress - but for the
+whole alert, not per field value. The "Suppress results containing field
+value" dropdown was left empty in the UI. A second, different persistence
+value written within the hour would therefore have been suppressed together
+with the first.
+
+**Analysis.** Field-level throttling needs two settings: the period and the
+field list. Without the field list Splunk treats the alert as one bucket.
+That also explains why the earlier DE-002 observation (several triggered
+alerts during repeated curl tests) did not behave like a per-key throttle.
+
+**Change (required in the UI).** In each alert, under Trigger Conditions,
+select **Suppress results containing field value**:
+
+| Alert | Field |
+|---|---|
+| DE-001 | `ProcessId` |
+| DE-002 | `ProcessGuid` (or `download_key` if the stable key is adopted) |
+| DE-003 | `task_key` |
+| DE-004 | `TargetObject` |
+| DE-005 | `target_key` |
+
+**Lesson.** "Throttle enabled" is not the same as "throttle by field". Check
+for `alert.suppress.fields` in the saved configuration.
+
+---
+
+## 2026-12-17 - DE-005: rundll32 validation summary
+
+**Context.** T1218.011 validation on 2026-12-17.
+
+**Observation.** Three positive branches each produced one row
+(`user-writable-path`, `inf-install`, `file-protocol-handler`), the legitimate
+`Control_RunDLL` call produced 0 rows, and the scriptlet atomic was blocked
+before process creation (`ThreatID 2147725444`).
+
+**Analysis.** The two dialogs ("specified module could not be found",
+"installation failed") are documented atomic outcomes, not detection errors:
+the process creation that carries the command line is visible even when the
+DLL load fails. The negative test also exposed a coverage limit -
+`Control_RunDLL` pointing outside user-writable directories is not flagged,
+which is the CVE-2021-40444 shape and a candidate for a future branch.
+
+**Change.** `target_key` was added to the result table for the throttle.
+The alert was deployed and fired at 19:17:40 IST.
+
+**Lesson.** A test that "doesn't work" can still be a successful detection
+test; record what the dialog proves rather than dismissing the test.
