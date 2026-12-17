@@ -25,6 +25,7 @@ log explains the reasoning behind each revision.
 | 2026-12-16 | DE-004 T1547.001 | Data source | No Sysmon change needed; SwiftOnSecurity config already includes CurrentVersion\Run |
 | 2026-12-16 | DE-004 T1547.001 | Alert noise | Throttle by `TargetObject`, 1 hour |
 | 2026-12-16 | DE-002 T1105 | Alert noise | Re-enabled after temporary disable; `download_key` proposal still open |
+| 2026-12-17 | DE-004 T1547.001 | Cleanup | Atomic cleanup left `socks5_powershell` in HKCU Run; window flashed at logon until removed manually |
 
 ---
 
@@ -550,3 +551,35 @@ tests.
 the stable `download_key` proposal stays recorded above as an open
 improvement. Re-enabling does not itself fix the duplicate-alert behaviour;
 it only restores the alert to service.
+
+---
+
+## 2026-12-17 - DE-004: test artifact left in HKCU Run after cleanup
+
+**Context.** After the DE-004 tests, a window opened and closed at every logon
+on the test laptop.
+
+**Observation.** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` still
+held the value written by Atomic T1547.001-9:
+
+```
+socks5_powershell = powershell.exe -windowstyle hidden -ExecutionPolicy Bypass -File
+```
+
+The value was the one captured by the alert that fired at 23:15 on
+2026-12-16, but the atomic cleanup had not removed it. On logon Windows ran
+the command, `powershell.exe` found no script after `-File`, exited
+immediately, and the console window flashed. Test 2's `Atomic Red Team` value
+was absent, and no `SOCLAB` or `ATOMIC` scheduled tasks remained.
+
+**Analysis.** This is not a detection defect - the alert correctly reported the
+still-present value. The cleanup failed: the Run key value stayed in the user's
+profile across reboots until I checked it.
+
+**Change.** Value removed (`Remove-ItemProperty`), verified that only
+OneDrive, Docker Desktop and Edge remain in HKCU Run, and confirmed the next
+reboot was silent. No change to the rule or to DE-004.
+
+**Lesson.** A persistence test closes only when the host is back at
+baseline. Re-check the Run key, `RunOnce` and scheduled tasks; "cleanup
+command was run" is not the same as "the value is gone".

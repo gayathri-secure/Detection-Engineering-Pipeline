@@ -1,0 +1,59 @@
+title: Suspicious Rundll32 Execution
+id: e4c1a7f2-5b93-4d6e-8a21-9f0d3c7b6e15
+status: experimental
+description: Detects rundll32.exe execution with command lines typical of proxy execution - scriptlets, remote URLs, ordinal exports, INF install handlers, file-protocol handlers, user-writable paths, or non-DLL targets. T1218.011 System Binary Proxy Execution - Rundll32.
+references:
+  - https://attack.mitre.org/techniques/T1218/011/
+  - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1218.011/T1218.011.md
+author: Gayatri
+date: 2026/12/16
+tags:
+  - attack.defense_evasion
+  - attack.t1218.011
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_img:
+    Image|endswith: '\rundll32.exe'
+  selection_scriptlet:
+    CommandLine|contains:
+      - 'javascript:'
+      - 'vbscript:'
+  selection_remote:
+    CommandLine|contains:
+      - 'http://'
+      - 'https://'
+      - 'ftp://'
+  selection_ordinal:
+    CommandLine|contains: ',#'
+  selection_inf:
+    CommandLine|contains:
+      - 'setupapi'
+      - 'syssetup'
+      - 'advpack'
+      - 'infdefaultinstall'
+  selection_protocol:
+    CommandLine|contains:
+      - 'url.dll,fileprotocolhandler'
+      - 'url.dll,openurl'
+  selection_userpath:
+    CommandLine|contains:
+      - '\appdata\'
+      - '\users\public\'
+      - '\programdata\'
+      - '\windows\temp\'
+      - '\temp\'
+      - '\downloads\'
+      - '\desktop\'
+  selection_nodll:
+    CommandLine|not_contains:
+      - '.dll'
+      - '.cpl'
+      - '.ocx'
+  condition: selection_img and 1 of selection_scriptlet selection_remote selection_ordinal selection_inf selection_protocol selection_userpath selection_nodll
+falsepositives:
+  - Legitimate control panel applets and printer UI (shell32.dll,Control_RunDLL; printui.dll)
+  - Software installers using INF-based installation (setupapi, advpack)
+  - Portable or updater tools running DLLs from user-writable directories
+level: medium
