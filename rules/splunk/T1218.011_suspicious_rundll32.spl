@@ -1,0 +1,17 @@
+index=main sourcetype=XmlWinEventLog source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=1
+| eval proc = lower(mvindex(split(coalesce(Image, ""), "\\"), -1))
+| where proc = "rundll32.exe"
+| eval cmd = lower(coalesce(CommandLine, ""))
+| rex field=cmd "rundll32[.]exe[^ ]*[ ]+(?<dll_arg>[^ ]+)"
+| eval flag_scriptlet = if(like(cmd, "%javascript:%") OR like(cmd, "%vbscript:%"), 1, 0)
+| eval flag_remote = if(like(cmd, "%http://%") OR like(cmd, "%https://%") OR like(cmd, "%ftp://%"), 1, 0)
+| eval flag_ordinal = if(like(cmd, "%,#%"), 1, 0)
+| eval flag_inf = if(like(cmd, "%setupapi%") OR like(cmd, "%syssetup%") OR like(cmd, "%advpack%") OR like(cmd, "%infdefaultinstall%"), 1, 0)
+| eval flag_protocol = if(like(cmd, "%url.dll,fileprotocolhandler%") OR like(cmd, "%url.dll,openurl%"), 1, 0)
+| eval flag_userpath = if(like(cmd, "%\\appdata\\%") OR like(cmd, "%\\users\\public\\%") OR like(cmd, "%\\programdata\\%") OR like(cmd, "%\\windows\\temp\\%") OR like(cmd, "%\\temp\\%") OR like(cmd, "%\\downloads\\%") OR like(cmd, "%\\desktop\\%"), 1, 0)
+| eval flag_nodll = if(isnotnull(dll_arg) AND NOT like(dll_arg, "%.dll%") AND NOT like(dll_arg, "%.cpl%") AND NOT like(dll_arg, "%.ocx%"), 1, 0)
+| eval reason = case(flag_scriptlet=1, "scriptlet", flag_remote=1, "remote-url", flag_ordinal=1, "ordinal-export", flag_inf=1, "inf-install", flag_protocol=1, "file-protocol-handler", flag_userpath=1, "user-writable-path", flag_nodll=1, "non-dll-target")
+| where isnotnull(reason)
+| eval target_key = coalesce(dll_arg, CommandLine)
+| table _time User ProcessGuid Image CommandLine dll_arg reason target_key
+| sort - _time
