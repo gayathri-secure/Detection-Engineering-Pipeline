@@ -163,7 +163,7 @@ process-based correlation for BITS jobs.
 | 2 | Sysmon logs no Event 3 for `curl.exe` | detection enriched with Event 22 (`QueryName`); optional Sysmon config change documented in the tuning log |
 | 3 | DNS is cached, so repeat lookups produce no Event 22 | `dns_query` blank on later rows; analyst must not read a blank as "no network" |
 | 4 | `curl.exe -I` (headers only) looks similar | rule requires an output switch, so header checks are ignored |
-| 5 | Multiple downloads produce multiple alerts in one window | alert throttles on `ProcessGuid`, 1 hour |
+| 5 | Multiple downloads produce multiple alerts in one window | Trigger Once + 1-hour alert-level throttle (tuning log, 2026-12-18) |
 | 6 | BITS transfers run in `svchost.exe` | bitsadmin correlation is launch-only; documented |
 
 ## Coverage limits

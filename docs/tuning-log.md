@@ -10,26 +10,26 @@ log explains the reasoning behind each revision.
 | 2026-12-08 | DE-001 T1059.001 | False negative | Added all abbreviations of `-EncodedCommand` |
 | 2026-12-08 | DE-001 T1059.001 | False positive control | Added base64 argument requirement |
 | 2026-12-08 | DE-001 T1059.001 | Query fix | Removed raw double quote from regex character class |
-| 2026-12-08 | DE-001 T1059.001 | Alert noise | Throttle by `ProcessId`, 1 hour |
+| 2026-12-08 | DE-001 T1059.001 | Alert noise | Throttle 1 hour (alert-level; corrected 2026-12-18) |
 | 2026-12-08 | DE-002 T1105 | Telemetry gap | Switched network evidence to DNS (`EventCode 22`) |
 | 2026-12-08 | DE-002 T1105 | Prevention, not detection | Defender blocked certutil before execution; documented |
-| 2026-12-15 | DE-002 T1105 | Alert noise | Throttle by `ProcessGuid`, 1 hour |
+| 2026-12-15 | DE-002 T1105 | Alert noise | Throttle 1 hour (alert-level; corrected 2026-12-18) |
 | 2026-12-16 | DE-003 T1053.005 | Data source gap | Enabled 4698 auditing (`Other Object Access Events`) |
 | 2026-12-16 | DE-003 T1053.005 | Prevention, not detection | Defender blocked Atomic T1053.005-7 (`Trojan:Win32/Commandrob.A!ml`); manual equivalent used |
 | 2026-12-16 | DE-003 T1053.005 | Query fix | Unescaped `TaskContent` XML before extracting task fields |
 | 2026-12-16 | DE-003 T1053.005 | Compatibility fix | Removed unsupported `char()` / `chr()` calls from the query |
-| 2026-12-16 | DE-003 T1053.005 | Alert noise | Throttle by `task_key`, 1 hour |
+| 2026-12-16 | DE-003 T1053.005 | Alert noise | Throttle 1 hour (alert-level; corrected 2026-12-18) |
 | 2026-12-16 | DE-002 T1105 | Alert noise | Temporarily disabled during testing; `ProcessGuid` throttle does not collapse new process instances |
 | 2026-12-16 | DE-004 T1547.001 | Design | Two branches (writer + suspicious value) because a plain path value has no token |
 | 2026-12-16 | DE-004 T1547.001 | False positive control | Installers and explorer excluded from the writer list; Program Files path not tokenised |
 | 2026-12-16 | DE-004 T1547.001 | Data source | No Sysmon change needed; SwiftOnSecurity config already includes CurrentVersion\Run |
-| 2026-12-16 | DE-004 T1547.001 | Alert noise | Throttle by `TargetObject`, 1 hour |
+| 2026-12-16 | DE-004 T1547.001 | Alert noise | Throttle 1 hour (alert-level; corrected 2026-12-18) |
 | 2026-12-16 | DE-002 T1105 | Alert noise | Re-enabled after temporary disable; `download_key` proposal still open |
 | 2026-12-17 | DE-004 T1547.001 | Cleanup | Atomic cleanup left `socks5_powershell` in HKCU Run; window flashed at logon until removed manually |
 | 2026-12-17 | DE-005 T1218.011 | Validation | Three positive branches and one negative; scriptlet variant blocked by Defender (`ThreatID 2147725444`) |
-| 2026-12-17 | DE-005 T1218.011 | Alert noise | Added `target_key` (dll_arg, fallback CommandLine) for throttling |
+| 2026-12-17 | DE-005 T1218.011 | Grouping field | Added `target_key` (dll_arg, fallback CommandLine) to the result table |
 | 2026-12-17 | DE-002, DE-003, DE-005 | Scheduling defect | Missing alert time range made the scheduled searches scan all time and re-fire on old events |
-| 2026-12-17 | DE-001 to DE-005 | Alert noise | `alert.suppress.fields` not set, so throttling was whole-alert instead of per field |
+| 2026-12-18 | DE-001 to DE-005 | Documentation fix | Per-field suppression requires Trigger: For each result; kept Once + 1-hour alert-level throttle |
 
 ---
 
@@ -627,40 +627,42 @@ after every alert is saved, read `savedsearches.conf` and check the six keys
 
 ---
 
-## 2026-12-17 - DE-001 to DE-005: throttle was whole-alert, not per field
+## 2026-12-17 - DE-001 to DE-005: throttle is alert-level, not per field
 
-**Context.** Each alert was designed to throttle "for 1 hour by a key field"
-(`ProcessId`, `ProcessGuid`, `task_key`, `TargetObject`, `target_key`).
+**Context.** The alert notes said "throttle for 1 hour by `ProcessId`,
+`ProcessGuid`, `task_key`, `TargetObject` or `target_key`". The saved
+configuration has `alert.suppress = 1` and `alert.suppress.period` for every
+alert, but no `alert.suppress.fields` anywhere.
 
-**Observation.** None of the five alert stanzas in `savedsearches.conf`
-contain `alert.suppress.fields`. `alert.suppress = 1` and
-`alert.suppress.period` are present, so the alerts do suppress - but for the
-whole alert, not per field value. The "Suppress results containing field
-value" dropdown was left empty in the UI. A second, different persistence
-value written within the hour would therefore have been suppressed together
-with the first.
+**Observation.** The Edit Alert dialog shows `Throttle? Suppress triggering
+for 1 hour(s)` under Throttle Options, and nothing else. Splunk shows the
+"Suppress results containing field value" box only when **Trigger** is set to
+**For each result**. With **Trigger: Once** the only option is a time period.
 
-**Analysis.** Field-level throttling needs two settings: the period and the
-field list. Without the field list Splunk treats the alert as one bucket.
-That also explains why the earlier DE-002 observation (several triggered
-alerts during repeated curl tests) did not behave like a per-key throttle.
+**Analysis.** The design asked for a combination Splunk does not offer:
+"Once" plus per-field suppression. There are two consistent choices:
 
-**Change (required in the UI).** In each alert, under Trigger Conditions,
-select **Suppress results containing field value**:
+1. **Trigger: Once** + suppress triggering for 1 hour. At most one triggered
+   alert per hour for the whole search; multi-row detections such as DE-003
+   (Sysmon row + 4698 row) stay together in one triggered alert.
+2. **Trigger: For each result** + suppress results containing field value +
+   1 hour. Different field values alert immediately; repeated values are
+   suppressed; every matching row becomes its own triggered alert.
 
-| Alert | Field |
-|---|---|
-| DE-001 | `ProcessId` |
-| DE-002 | `ProcessGuid` (or `download_key` if the stable key is adopted) |
-| DE-003 | `task_key` |
-| DE-004 | `TargetObject` |
-| DE-005 | `target_key` |
+**Decision.** Keep option 1 for all five alerts: Trigger **Once**, suppress
+triggering for **1 hour**. It matches the lab workflow (one test at a time,
+one triggered-alert entry per run) and keeps DE-003's two rows together.
 
-**Lesson.** "Throttle enabled" is not the same as "throttle by field". Check
-for `alert.suppress.fields` in the saved configuration.
+**Change.** No configuration change. The wording "throttle by `<field>`" in
+earlier entries and in the test documents is corrected to "1-hour alert-level
+throttle". The key fields (`ProcessId`, `ProcessGuid`, `task_key`,
+`TargetObject`, `target_key`) stay in the result tables for pivoting and
+grouping, not for suppression.
+
+**Lesson.** Check which trigger mode a suppression feature requires before
+documenting it. In Splunk, field-level throttle means "For each result".
 
 ---
-
 ## 2026-12-17 - DE-005: rundll32 validation summary
 
 **Context.** T1218.011 validation on 2026-12-17.
