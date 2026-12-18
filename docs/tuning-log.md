@@ -30,6 +30,7 @@ log explains the reasoning behind each revision.
 | 2026-12-17 | DE-005 T1218.011 | Grouping field | Added `target_key` (dll_arg, fallback CommandLine) to the result table |
 | 2026-12-17 | DE-002, DE-003, DE-005 | Scheduling defect | Missing alert time range made the scheduled searches scan all time and re-fire on old events |
 | 2026-12-18 | DE-001 to DE-005 | Documentation fix | Per-field suppression requires Trigger: For each result; kept Once + 1-hour alert-level throttle |
+| 2026-12-18 | DE-004 T1547.001 | False positive | `VC_redist` RunOnce value points into `\ProgramData\Package Cache\`; value branch now ignores Package Cache unless the writer hits |
 
 ---
 
@@ -684,3 +685,57 @@ The alert was deployed and fired at 19:17:40 IST.
 
 **Lesson.** A test that "doesn't work" can still be a successful detection
 test; record what the dialog proves rather than dismissing the test.
+
+---
+
+## 2026-12-18 - DE-004: installer RunOnce entry was a false positive
+
+**Context.** DE-004 fired on 2026-12-17 at 13:00:19 with no attacker
+activity. That 13:00 scheduled run evaluated 12:45-13:00.
+
+**Observation.** Four Run-related Sysmon Event 13 rows in that window:
+
+```
+VC_redist.x86.exe (Windows\Temp\{...}\.be\) -> HKCU\...\RunOnce\{0e4ccf1b-...}
+    "C:\ProgramData\Package Cache\{...}\VC_redist.x86.exe" /burn.runonce
+VC_redist.x64.exe (Windows\Temp\{...}\.be\) -> HKCU\...\RunOnce\{91ee571b-...}
+    "C:\ProgramData\Package Cache\{...}\VC_redist.x64.exe" /burn.runonce
+msedge.exe -> HKCU\...\Run\MicrosoftEdgeAutoLaunch_...
+    "...msedge.exe" --no-startup-window --win-session-start
+```
+
+All four were `EventType = SetValue` with populated `Details`. No Event 13
+row existed for the `socks5_powershell` removal in the window, so the
+cleanup was not the trigger.
+
+The Visual C++ Redistributable installer (Burn engine) writes temporary
+`RunOnce` values that point into the Microsoft Package Cache. The value
+contains `\ProgramData\`, one of the value tokens, so the value branch
+matched; the writer `VC_redist*.exe` is not in the writer list, so the writer
+branch did not. Windows shell had also written
+`RunNotification\StartupNotify\*` DWORD entries by `sihost.exe`: their path
+starts with `CurrentVersion\Run` (passes the key filter) but neither branch
+matches, so they never alert.
+
+**Analysis.** False positive from a broad location token applied to any
+writer. `\ProgramData\` is legitimate for installers that cache their
+binaries there.
+
+**Change.** The value branch ignores `Details` under
+`\ProgramData\Package Cache\`; a writer hit still alerts:
+
+```spl
+| where writer_hit = 1 OR (value_hit = 1 AND NOT like(details, "%\\programdata\\package cache\\%"))
+```
+
+Sigma equivalent: `filter_package_cache` (`Details|contains:
+'\ProgramData\Package Cache\'`) with
+`condition: selection_key and (selection_writer or (selection_value and not filter_package_cache))`.
+
+**Verification.** Tuned SPL over 12/17 12:45-13:00 returns **0 rows**; the
+2026-12-16 test window returns the same **2 rows** (one per branch).
+
+**Lesson.** Location tokens are weak without writer context. Either pair
+them with the writing process or exclude known installer cache paths. Also
+note the prefix behaviour: `CurrentVersion\Run` matches `RunOnce`,
+`RunNotification` and `RunServices` too.

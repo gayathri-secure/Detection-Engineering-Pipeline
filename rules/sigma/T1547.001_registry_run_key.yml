@@ -55,7 +55,10 @@ detection:
       - '\programdata\'
       - '\downloads\'
       - '\desktop\'
-  condition: selection_key and (selection_writer or selection_value)
+  filter_package_cache:
+    Details|contains:
+      - '\ProgramData\Package Cache\'
+  condition: selection_key and (selection_writer or (selection_value and not filter_package_cache))
 falsepositives:
   - Software installers and updaters that register startup entries through reg.exe or PowerShell
   - Administrative scripts and management agents

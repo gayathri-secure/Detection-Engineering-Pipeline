@@ -15,6 +15,6 @@ index=main sourcetype=XmlWinEventLog source="XmlWinEventLog:Microsoft-Windows-Sy
       OR like(details, "%\\appdata%") OR like(details, "%\\users\\public%")
       OR like(details, "%\\temp%") OR like(details, "%\\programdata%")
       OR like(details, "%\\downloads%") OR like(details, "%\\desktop%"), 1, 0)
-| where writer_hit = 1 OR value_hit = 1
+| where writer_hit = 1 OR (value_hit = 1 AND NOT like(details, "%\\programdata\\package cache\\%"))
 | table _time EventCode User ProcessGuid Image TargetObject Details writer_hit value_hit
 | sort - _time
