@@ -42,6 +42,8 @@ log explains the reasoning behind each revision.
 | 2026-12-21 | DE-007 T1562.001 | Prevention, not detection | `sc.exe stop WinDefend` blocked by Defender before process creation (1116 `Trojan:Win32/MpTamperSrvDisableAV.H`); no Sysmon Event 1; covered by the `tamper-blocked` branch via 1116/1117 |
 | 2026-12-21 | DE-007 T1562.001 | Rule design | Two Sigma rules because Sysmon `process_creation` and `windefend` are different log sources; one SPL alert unions both |
 | 2026-12-21 | DE-007 T1562.001 | Validation | Tuned SPL over Today (25,715 events) returned 4 rows from the test only; 49 routine 5007 and 20 prior 1116 rows excluded |
+| 2026-12-21 | DE-007 T1562.001 | Alert deploy + live fire | Saved alert DE-007 (Shared in App, High, `*/15 * * * *`, Last 15m, `alert.expires = 365d`). Live fire 22:45:14 produced 2 rows (Sysmon EID 1 `tamper-command`, Defender 5007 `defender-config`); 23:00 scheduled run `result_count=2, condition=1`, Triggered Alerts High (`08b-alert-triggered.png`, `15-alert-defender-tamper-results.png`). Exclusion removed, WinDefend Running |
+| 2026-12-21 | DE-007 T1562.001 | Test timing / flush | 22:20 live fire missed by the 22:30 scheduled run (0 results): the search saw only hot-bucket data flushed up to 22:15:30. Live fire repeated at 22:45 and the 23:00 run fired. No rule change |
 
 ---
 
@@ -995,3 +997,43 @@ Command lines are controlled by the attacker and may never contain the
 cmdlet. Prevention removes the Sysmon row completely. Defender's own audit
 and tamper events fill both gaps. Filter noisy audit channels on the value,
 not only the event ID.
+
+---
+
+## 2026-12-21 - DE-007: alert fire and the 22:30 flush miss
+
+**Context.** DE-007 was deployed as a scheduled alert (`*/15 * * * *`,
+`dispatch.earliest_time = -15m`, `dispatch.latest_time = now`,
+`result_count > 0`, trigger once, throttle 60m, High, `alert.expires = 365d`,
+Shared in App) and live-fired by launching an elevated child
+`powershell.exe -NoProfile -Command "Add-MpPreference -ExclusionPath
+'C:\Windows\Temp\de007-test'"` and then removing the exclusion in the same
+elevated session.
+
+**Observations.**
+
+1. Live fire at 22:20:51/22:20:58 produced the expected Sysmon Event 1
+   (`tamper-command`) and Defender 5007 (`defender-config`). The 22:30:30
+   scheduled run returned `result_count=0`. Its search.log shows only 83
+   events / 188 KB scanned, covering data flushed up to 22:15:30 — the hot
+   bucket had not yet flushed the 22:20 events when the search ran.
+2. The same SPL run from the UI at 22:31:52 returned 6 rows (the 4
+   pre-deployment rows plus the 2 new ones). The bucket slice covering
+   22:15:28–22:32:17 was written at 22:32:19. So the rule and alert were
+   correct; the timing of the scheduled run relative to the bucket flush was
+   the cause.
+3. The live fire was repeated at 22:45:14/22:45:22. The slice flushed within
+   seconds, and the 23:00 run reported `result_count=2, condition=1` (fired).
+   Triggered Alerts shows `DE-007 Windows Defender Tampering` at 23:00:05,
+   High; View Results shows 2 rows (`defender-config` 5007, `tamper-command`
+   Event 1 with `Add-MpPreference -ExclusionPath` in `CommandLine`).
+4. Cleanup on both rounds: `exclusions_after_remove=` empty, `WinDefend`
+   Running. `Remove-MpPreference` wrote a second 5007 with the path in
+   `Old_Value` only, which the rule ignores by design, so the alert result
+   was exactly 2 rows.
+
+**Change.** No rule change. Process lesson: after a live test, either wait a
+full schedule cycle or run the SPL once in the UI (which forces the hot bucket
+to flush) before concluding the alert did not work. Check the dispatch
+`search.log` / `info.csv` `_bytes_read` and `_scan_count` to see whether a
+zero-result run actually searched the time window.
