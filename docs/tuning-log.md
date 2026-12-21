@@ -36,6 +36,12 @@ log explains the reasoning behind each revision.
 | 2026-12-21 | DE-006 T1003.001 | False positive noise | `splunkd.exe` opens every process with `PROCESS_ALL_ACCESS` (~220 rows/hour) and core System32 processes open LSASS at boot when protection is off; both allowlisted by full path suffix |
 | 2026-12-21 | DE-006 T1003.001 | Coverage gap | Path-suffix allowlist would miss malicious code injected into an allowlisted image (e.g. `svchost.exe`); documented as an accepted limitation |
 | 2026-12-21 | DE-006 T1003.001 | Alert deploy + live fire | Stored `alert.expires = 365h` (form unit is hours by default); corrected to `365d`. Temporary PPL-off round produced 2 Event 10 rows (20:34:46); alert fired at 20:45:26 (`result_count=2`, High) and appears in Triggered Alerts (`08b-alert-triggered.png`). Protection restored (`2/2`, reboot 21:11:59) |
+| 2026-12-21 | DE-007 T1562.001 | Data source | Enabled `Microsoft-Windows-Windows Defender/Operational` in Splunk; confirmed 117 events in Splunk (5007 x53, 1116 x22, 1117 x18) |
+| 2026-12-21 | DE-007 T1562.001 | False positive noise | 5007 fires on routine bookkeeping (e.g. `ServiceStartStates`); match only `New_Value` containing `\Exclusions\` or `\Disable... = 0x1` |
+| 2026-12-21 | DE-007 T1562.001 | Telemetry gap | `Add-MpPreference` inside a `.ps1` file is absent from Sysmon Event 1 command line; covered by the `defender-config` branch via Defender 5007 |
+| 2026-12-21 | DE-007 T1562.001 | Prevention, not detection | `sc.exe stop WinDefend` blocked by Defender before process creation (1116 `Trojan:Win32/MpTamperSrvDisableAV.H`); no Sysmon Event 1; covered by the `tamper-blocked` branch via 1116/1117 |
+| 2026-12-21 | DE-007 T1562.001 | Rule design | Two Sigma rules because Sysmon `process_creation` and `windefend` are different log sources; one SPL alert unions both |
+| 2026-12-21 | DE-007 T1562.001 | Validation | Tuned SPL over Today (25,715 events) returned 4 rows from the test only; 49 routine 5007 and 20 prior 1116 rows excluded |
 
 ---
 
@@ -938,3 +944,54 @@ as the earlier snapshot. Alert results: `13b-alert-lsass-results.png`.
 **Lesson.** A screenshot of Triggered Alerts is a point-in-time capture. State
 the capture date and retention rule when using it as evidence, and do not
 treat an empty or shorter list as "the alert disappeared".
+
+---
+
+## 2026-12-21 - DE-007: why one detection needs three branches
+
+**Context.** T1562.001 (Impair Defenses: Disable or Modify Tools) was tested
+against Defender with a harmless exclusion add/remove and an `sc stop
+WinDefend` attempt from one elevated script (`de007-test.ps1`).
+
+**Observations.**
+
+1. `Add-MpPreference -ExclusionPath C:\Windows\Temp\de007-test` succeeded and
+   wrote Defender **5007** (New Value `...\Exclusions\Paths\C:\Windows\Temp\de007-test
+   = 0x0`, 21:42:09.799). `Remove-MpPreference` wrote a second 5007 with the
+   path in the Old Value only (21:42:15.070). The exclusion list was empty
+   again afterwards.
+2. Sysmon Event 1 logged the `powershell.exe ... -File ...de007-test.ps1`
+   launch, but not the cmdlet name: the command line is only the script path.
+   A command-line-only rule sees nothing.
+3. `sc.exe stop WinDefend` was classified by Defender as
+   `Trojan:Win32/MpTamperSrvDisableAV.H` **before the process was created**
+   (1116 at 21:42:17.769 and .803; 1117 action Remove at 21:43:26.971). There
+   is no `sc.exe stop WinDefend` in Sysmon Event 1, and `WinDefend` stayed
+   `Running` / `NOT_STOPPABLE`. A command-line-only rule would miss this too.
+4. Defender 5007 is noisy by nature: 53 events on 2026-12-21, including
+   routine `ServiceStartStates = 0x1` -> `0x0` bookkeeping. Splunk field names
+   from `renderXml=1` are `Old_Value` / `New_Value`; Defender 1116/1117
+   expose `Threat_Name`, `Path`, `Action_Name`, `Action_ID`.
+
+**Change.** One Splunk alert (`T1562.001_defender_tamper.spl`) with three
+branches, fed by two Sigma rules because Sigma allows one logsource per rule:
+
+- `tamper-command` - Sysmon Event 1 command lines (MpPreference cmdlets with
+  `-Exclusion*`/`-Disable*`, service stop/config on Defender services,
+  `reg add/delete ... Windows Defender ... Disable/Exclusion`,
+  `MpCmdRun -RemoveDefinitions`). Not exercised by the script-file test.
+- `defender-config` - Defender 5007 where `New_Value` contains `\Exclusions\`
+  or matches `\Disable... = 0x1`. Ignores `Old_Value` so exclusion removal
+  (cleanup) does not alert, and ignores the 49 routine 5007 rows that day.
+- `tamper-blocked` - Defender 1116/1117 where `Threat_Name` contains
+  `MpTamper`. This is the only branch that sees a prevented `sc stop`.
+
+**Validation.** Tuned SPL over Today (25,715 events in the two channels)
+returned exactly 4 rows, all from the test: 1 `defender-config` and 3
+`tamper-blocked` (two 1116 rows with different `Path` strings, one 1117).
+
+**Lesson.** For defense-evasion rules, cover both the attempt and the result.
+Command lines are controlled by the attacker and may never contain the
+cmdlet. Prevention removes the Sysmon row completely. Defender's own audit
+and tamper events fill both gaps. Filter noisy audit channels on the value,
+not only the event ID.

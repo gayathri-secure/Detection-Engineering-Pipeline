@@ -1,0 +1,43 @@
+title: Windows Defender Configuration Tampering or Blocked Tamper Attempt
+id: 41978a8b-4e4d-4290-b86c-5674ae4b3e11
+status: experimental
+description: >-
+  Detects Windows Defender Operational events showing a security-relevant
+  configuration change or a blocked tampering attempt: EventID 5007 where the
+  new value adds a Defender exclusion path/extension/process/IP or sets a
+  Disable* setting to 1, and EventID 1116/1117 where Defender classified the
+  activity as a MpTamper threat. T1562.001 Impair Defenses - Disable or Modify
+  Tools.
+references:
+  - https://attack.mitre.org/techniques/T1562/001/
+  - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1562.001/T1562.001.md
+  - https://learn.microsoft.com/en-us/defender-endpoint/troubleshoot-microsoft-defender-antivirus
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/builtin/windefend/win_defender_config_change_exclusion_added.yml
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/builtin/windefend/win_defender_suspicious_features_tampering.yml
+author: Gayatri
+date: 2026/12/21
+tags:
+  - attack.defense_evasion
+  - attack.t1562.001
+logsource:
+  product: windows
+  service: windefend
+detection:
+  selection_exclusion:
+    EventID: 5007
+    NewValue|contains: '\Exclusions\'
+  selection_disable:
+    EventID: 5007
+    # Example: HKLM\SOFTWARE\Microsoft\Windows Defender\Real-Time Protection\DisableRealtimeMonitoring = 0x1
+    NewValue|re: '(?i)\\Disable[A-Za-z0-9_]* = 0x1$'
+  selection_blocked:
+    EventID:
+      - 1116
+      - 1117
+    # Threat example: Trojan:Win32/MpTamperSrvDisableAV.H
+    ThreatName|contains: 'MpTamper'
+  condition: selection_exclusion or selection_disable or selection_blocked
+falsepositives:
+  - Administrators or endpoint-management policy adding vetted exclusions
+  - Setup scripts that disable a Defender feature while another antivirus product is installed
+level: high

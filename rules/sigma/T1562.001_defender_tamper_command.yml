@@ -1,0 +1,101 @@
+title: Windows Defender Tampering Commands
+id: e18536e6-e371-4121-a811-c1751290acc6
+status: experimental
+description: >-
+  Detects command lines that attempt to weaken Microsoft Defender Antivirus:
+  MpPreference cmdlets with exclusion or disable parameters, stopping or
+  disabling the Defender services, registry edits to Defender Disable or
+  Exclusion values, and MpCmdRun signature removal. Sysmon Event ID 1.
+  T1562.001 Impair Defenses - Disable or Modify Tools.
+references:
+  - https://attack.mitre.org/techniques/T1562/001/
+  - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1562.001/T1562.001.md
+  - https://learn.microsoft.com/en-us/powershell/module/defender/set-mppreference
+  - https://learn.microsoft.com/en-us/defender-endpoint/troubleshoot-microsoft-defender-antivirus
+author: Gayatri
+date: 2026/12/21
+tags:
+  - attack.defense_evasion
+  - attack.t1562.001
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_ps_image:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+  selection_mpcmdlet:
+    CommandLine|contains:
+      - 'Add-MpPreference'
+      - 'Set-MpPreference'
+      - 'Remove-MpPreference'
+  selection_mpcmdlet_risky:
+    CommandLine|contains:
+      - '-ExclusionPath'
+      - '-ExclusionExtension'
+      - '-ExclusionProcess'
+      - '-ExclusionIpAddress'
+      - '-DisableRealtimeMonitoring'
+      - '-DisableBehaviorMonitoring'
+      - '-DisableIOAVProtection'
+      - '-DisableScriptScanning'
+      - '-DisableBlockAtFirstSeen'
+      - '-DisableArchiveScanning'
+      - '-DisableEmailScanning'
+      - '-DisableRemovableDriveScanning'
+      - '-DisableCatchupFullScan'
+      - '-DisableCatchupQuickScan'
+  selection_service_tools:
+    Image|endswith:
+      - '\sc.exe'
+      - '\net.exe'
+      - '\net1.exe'
+  selection_av_service_name:
+    CommandLine|contains:
+      - 'WinDefend'
+      - 'WdNisSvc'
+      - 'SecurityHealthService'
+  selection_service_action:
+    CommandLine|contains:
+      - ' stop '
+      - ' config '
+      - ' delete '
+      - ' pause '
+      - 'disabled'
+  selection_ps_service_action:
+    CommandLine|contains:
+      - 'Stop-Service'
+      - 'Set-Service'
+      - 'sc.exe stop'
+      - 'sc stop'
+      - 'sc.exe config'
+      - 'sc config'
+      - 'net stop'
+      - '-StartupType Disabled'
+  selection_reg_image:
+    Image|endswith: '\reg.exe'
+  selection_reg_key:
+    CommandLine|contains: 'Windows Defender'
+  selection_reg_action:
+    CommandLine|contains:
+      - ' add '
+      - ' delete '
+  selection_reg_risky:
+    CommandLine|contains:
+      - 'Disable'
+      - 'Exclusion'
+  selection_mpcmdrun:
+    Image|endswith: '\MpCmdRun.exe'
+    CommandLine|contains: '-RemoveDefinitions'
+  condition: >-
+    (selection_ps_image and selection_mpcmdlet and selection_mpcmdlet_risky) or
+    (selection_service_tools and selection_av_service_name and selection_service_action) or
+    (selection_ps_image and selection_av_service_name and selection_ps_service_action) or
+    (selection_reg_image and selection_reg_key and selection_reg_action and selection_reg_risky) or
+    selection_mpcmdrun
+falsepositives:
+  - Administrator scripts or endpoint-management tools adding exclusions or changing Defender settings
+  - Security software installers during onboarding
+  - Re-enabling protection with Set-MpPreference -Disable... $false still matches the -Disable prefix
+level: high
