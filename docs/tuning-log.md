@@ -31,6 +31,10 @@ log explains the reasoning behind each revision.
 | 2026-12-17 | DE-002, DE-003, DE-005 | Scheduling defect | Missing alert time range made the scheduled searches scan all time and re-fire on old events |
 | 2026-12-18 | DE-001 to DE-005 | Documentation fix | Per-field suppression requires Trigger: For each result; kept Once + 1-hour alert-level throttle |
 | 2026-12-18 | DE-004 T1547.001 | False positive | `VC_redist` RunOnce value points into `\ProgramData\Package Cache\`; value branch now ignores Package Cache unless the writer hits |
+| 2026-12-21 | DE-006 T1003.001 | Data source gap | SwiftOnSecurity config had an empty Sysmon `ProcessAccess` include, so Event ID 10 was never logged; added a `TargetImage` `lsass.exe` include rule |
+| 2026-12-21 | DE-006 T1003.001 | Validation | LSA protection (`RunAsPPL=2`) blocks memory-read opens (error 5), so branch A was validated with protection temporarily off; branch B validated first, then blocked by Defender (`HackTool:Win32/DumpLsass.H`) |
+| 2026-12-21 | DE-006 T1003.001 | False positive noise | `splunkd.exe` opens every process with `PROCESS_ALL_ACCESS` (~220 rows/hour) and core System32 processes open LSASS at boot when protection is off; both allowlisted by full path suffix |
+| 2026-12-21 | DE-006 T1003.001 | Coverage gap | Path-suffix allowlist would miss malicious code injected into an allowlisted image (e.g. `svchost.exe`); documented as an accepted limitation |
 
 ---
 
@@ -185,7 +189,7 @@ limitation is not discovered mid-demo.
 
 ---
 
-## 2026-12-08 — DE-002: network telemetry gap for `curl.exe`
+## 2026-12-08 â€” DE-002: network telemetry gap for `curl.exe`
 
 **Context.** The curl atomic test (`T1105-18`) downloaded a file successfully, but
 the detection showed no destination IP or port.
@@ -234,7 +238,7 @@ Not applied at the time of writing; the detection works without it.
 
 ---
 
-## 2026-12-08 — DE-002: attack blocked before it produced telemetry
+## 2026-12-08 â€” DE-002: attack blocked before it produced telemetry
 
 **Context.** Atomic test `T1105-7 certutil download (urlcache)` was executed to
 validate the certutil branch.
@@ -266,13 +270,13 @@ environments run with behaviour monitoring disabled or with exclusions for
 certificate tooling. The limitation is recorded in
 `tests/T1105_ingress_tool_transfer.md`.
 
-**Why it stays in the log.** It is a common interview question — "what happens
-when your detection is blocked by endpoint protection?" — and the correct answer
+**Why it stays in the log.** It is a common interview question â€” "what happens
+when your detection is blocked by endpoint protection?" â€” and the correct answer
 is that you must know which control acted and why no telemetry exists.
 
 ---
 
-## 2026-12-15 — DE-002: DNS caching produces blank `dns_query`
+## 2026-12-15 â€” DE-002: DNS caching produces blank `dns_query`
 
 **Context.** Reviewing the deployed alert output.
 
@@ -290,7 +294,7 @@ absence.
 
 ---
 
-## 2026-12-15 — DE-002: alert noise control
+## 2026-12-15 â€” DE-002: alert noise control
 
 **Context.** The detection was deployed as scheduled alert `DE-002 Ingress Tool
 Transfer` (`*/15 * * * *`).
@@ -739,3 +743,166 @@ Sigma equivalent: `filter_package_cache` (`Details|contains:
 them with the writing process or exclude known installer cache paths. Also
 note the prefix behaviour: `CurrentVersion\Run` matches `RunOnce`,
 `RunNotification` and `RunServices` too.
+
+---
+
+## 2026-12-21 - DE-006: Sysmon was not logging ProcessAccess
+
+**Context.** DE-006 needs Sysmon Event ID 10 (ProcessAccess) to see an open
+handle on LSASS. The SwiftOnSecurity Sysmon config on the host ships with:
+
+```xml
+<ProcessAccess onmatch="include">
+    <!--NOTE: Using "include" with no rules means nothing in this section will be logged-->
+</ProcessAccess>
+```
+
+**Observation.** No Event ID 10 rows existed for any process. The rule could
+not fire on any LSASS access even if the toolkit worked perfectly.
+
+**Change.** A narrow include rule restricted to LSASS:
+
+```xml
+<ProcessAccess onmatch="include">
+    <TargetImage condition="is">C:\Windows\System32\lsass.exe</TargetImage>
+</ProcessAccess>
+```
+
+Saved in `D:\projects\SOC-Lab\Tools\Sysmon\sysmonconfig.xml` (baseline copy
+kept as `sysmonconfig-baseline.xml`) and applied elevated with
+`Sysmon64.exe -c sysmonconfig.xml`. Sysmon confirmed the reload with Event ID
+16 at 14:49:42 IST (`ConfigurationFileHash SHA256=313E830D...`).
+
+**Baseline.** About 10 Event ID 10 rows in 2 hours, all benign: `svchost.exe`
+and Defender `MsMpEng.exe` opening LSASS with `0x1000`, `0x2000`, `0x101000`
+(query-only). None match the dangerous masks (`0x1010`, `0x1410`, `0x1418`,
+`0x1438`, `0x143A`, `0x1FFFFF`).
+
+**Lesson.** A Sigma rule is only as good as its data source. Before writing
+the rule, check that the event exists; an empty Sysmon `onmatch="include"`
+section is silent by design.
+
+---
+
+## 2026-12-21 - DE-006: LSA protection blocks the opens the rule needs
+
+**Context.** The host runs with LSA protection on (`RunAsPPL = 2`,
+`RunAsPPLBoot = 2`, `IsPplAutoEnabled = 2`).
+
+**Observation.** An elevated probe reproducing credential-theft style access
+(`OpenProcess` on lsass PID 1256) got:
+
+| Mask | Result |
+|---|---|
+| `0x1000` | handle OK |
+| `0x1010` | handle 0, error 5 |
+| `0x1410` | handle 0, error 5 |
+| `0x1FFFFF` | handle 0, error 5 |
+
+Sysmon Event ID 10 records only **successful** opens. While protection is on,
+branch A can never see a denied attempt.
+
+**Validation.** Protection was temporarily set to `0/0` and the host rebooted
+(15:21:23). The same probe then succeeded for `0x1010` and `0x1FFFFF` at
+15:33:27 and produced two Event ID 10 rows from `powershell.exe` with
+`SourceUser LAB-HOST\analyst`. Protection was restored to `2/2` and the
+host rebooted at 16:41:01; a post-reboot probe confirmed `0x1010`, `0x1410`,
+`0x1FFFFF` all fail with error 5 again.
+
+**Lesson.** Prevention and detection mask each other. When the OS blocks
+LSASS memory-read opens, the Event 10 rule goes quiet: the silence is the
+protection working, not the rule failing. Pair the rule with a negative test
+(protection off) and document the prerequisite.
+
+---
+
+## 2026-12-21 - DE-006: Defender blocks the dump command on repeat attempts
+
+**Context.** Branch B (`dump-tooling`) matches the process command line
+(`rundll32 ... comsvcs.dll, MiniDump ...`).
+
+**Observation.** The first attempt at 15:17:33 created the `rundll32.exe`
+process, logged Event ID 1, and failed inside the DLL with exit code
+`-2147024891` (`0x80070005`, access denied) because PPL was on. No dump file
+was written. Later attempts (15:29:23, 15:29:49, 15:33:29) produced no Event
+ID 1: Defender blocked the launch at process creation:
+
+```
+Microsoft-Windows-Windows Defender/Operational
+1116  HackTool:Win32/DumpLsass.H  ThreatID 2147786203
+1117  remediation applied
+```
+
+`Start-Process` returned "This command cannot be run due to the error: Access
+is denied." No `.dmp` existed in `C:\Windows\Temp` or `%TEMP%`.
+
+**Analysis.** Defender's cloud signature learned the command after the first
+run. Branch B therefore has a single successful test window (15:17:33), and
+the earlier attempt could not have been caught by branch A because the open
+never reached lsass.
+
+**Lesson.** A blocked launch is prevention evidence, not detection evidence.
+Record both, and keep one clean positive run per branch.
+
+---
+
+## 2026-12-21 - DE-006: splunkd and core System32 noise when protection is off
+
+**Context.** With LSA protection off, the first run of the new rule over
+15:31-16:31 returned **222 rows**, nearly all identical:
+
+```
+SourceImage   D:\projects\SOC-Lab\Splunk\bin\splunkd.exe
+User          NT SERVICE\Splunkd
+GrantedAccess 0x1fffff
+```
+
+**Observation.** `splunkd.exe` opens every process with PROCESS_ALL_ACCESS
+every ~10 seconds for resource-usage introspection (this row barely appears
+when PPL is on: the open fails). The second unprotected boot also produced
+boot/logon opens:
+
+| Time (IST) | SourceImage | GrantedAccess |
+|---|---|---|
+| 15:21:43 | `C:\WINDOWS\system32\csrss.exe` | `0x1fffff` |
+| 15:21:43 | `C:\WINDOWS\system32\wininit.exe` | `0x1fffff` |
+| 15:30:02 | `C:\WINDOWS\system32\taskhostw.exe` | `0x1410` |
+| 15:41:23 | `C:\WINDOWS\system32\svchost.exe` | `0x1fffff` |
+
+**Change.** Both the Sigma rule and the SPL gained filters by full path
+suffix:
+
+- `\Splunk\bin\splunkd.exe` (path suffix, not only the process name)
+- `\Windows\System32\csrss.exe`, `wininit.exe`, `services.exe`,
+  `winlogon.exe`, `smss.exe`, `taskhostw.exe`, `svchost.exe`, `lsass.exe`
+- `\MsMpEng.exe` (Defender) kept
+
+`taskmgr.exe`, `rundll32.exe`, `procdump*.exe` and `powershell.exe` are **not**
+filtered. After the change the tuned SPL over 12:33-16:33 returned exactly
+**3 rows**: the two probe `lsass-access` rows and the 15:17:33 `dump-tooling`
+row.
+
+**Limitation.** A binary named `svchost.exe` in `C:\Temp` still alerts (path
+is `\Temp\svchost.exe`, not `\Windows\System32\svchost.exe`), but malicious
+code injected into the real System32 `svchost.exe`/`taskhostw.exe` opening
+LSASS would be allowlisted and missed. In production, narrow this with
+signature checks or pair the rule with service-creation and image-load
+monitoring.
+
+**Lesson.** Service accounts cause most of the process-access noise. Allowlist
+by full image path, keep the filter small, and note what the allowlist will
+miss.
+
+---
+
+## 2026-12-21 - DE-006: branch-by-branch validation summary
+
+| Branch | Test | Result |
+|---|---|---|
+| `dump-tooling` | `rundll32 comsvcs.dll, MiniDump 1256 C:\Windows\Temp\lsass-comsvcs.dmp full` (15:17:33) | 1 row; dump blocked by PPL (`0x80070005`); Defender blocked repeats |
+| `lsass-access` | Elevated `OpenProcess` `0x1010` and `0x1FFFFF` with protection temporarily off (15:33:27) | 2 rows from `powershell.exe` |
+| Negative control | Query-only opens `0x1000`, `0x2000`, `0x101000` by `svchost.exe` / `MsMpEng.exe` | 0 rows |
+| Filtered noise | `splunkd.exe` (`0x1fffff`, ~220 rows/hour), System32 boot processes | 0 rows after allowlist |
+
+Sigma rule parsed with `yamlcheck.ps1`. See `tests/T1003.001_lsass_access.md`
+for the full record.

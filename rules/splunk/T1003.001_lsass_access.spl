@@ -1,0 +1,19 @@
+index=main sourcetype=XmlWinEventLog source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational"
+| eval src = lower(coalesce(SourceImage, Image, ""))
+| eval tgt = lower(coalesce(TargetImage, ""))
+| eval ga = lower(coalesce(GrantedAccess, ""))
+| eval cmd = lower(coalesce(CommandLine, ""))
+| eval allow_src = if(like(src, "%\\msmpeng.exe") OR like(src, "%\\splunk\\bin\\splunkd.exe") OR like(src, "%\\windows\\system32\\csrss.exe") OR like(src, "%\\windows\\system32\\wininit.exe") OR like(src, "%\\windows\\system32\\services.exe") OR like(src, "%\\windows\\system32\\winlogon.exe") OR like(src, "%\\windows\\system32\\smss.exe") OR like(src, "%\\windows\\system32\\taskhostw.exe") OR like(src, "%\\windows\\system32\\svchost.exe") OR like(src, "%\\windows\\system32\\lsass.exe"), 1, 0)
+| eval access_hit = if(EventCode=10 AND like(tgt, "%\\lsass.exe") AND ga IN ("0x1010", "0x1410", "0x1418", "0x1438", "0x143a", "0x1fffff") AND allow_src=0, 1, 0)
+| eval tool_hit = if(EventCode=1 AND (like(src, "%\\procdump.exe") OR like(src, "%\\procdump64.exe")) AND like(cmd, "%lsass%"), 1, 0)
+| eval tool_hit = if(EventCode=1 AND like(src, "%\\rundll32.exe") AND like(cmd, "%comsvcs%") AND like(cmd, "%minidump%"), 1, tool_hit)
+| eval tool_hit = if(EventCode=1 AND like(src, "%\\createdump.exe"), 1, tool_hit)
+| eval tool_hit = if(EventCode=1 AND (like(cmd, "%out-minidump%") OR like(cmd, "%minidumpwritedump%")) AND like(cmd, "%lsass%"), 1, tool_hit)
+| eval tool_hit = if(EventCode=1 AND like(src, "%\\mimikatz.exe") AND like(cmd, "%sekurlsa%"), 1, tool_hit)
+| eval reason = case(access_hit=1, "lsass-access", tool_hit=1, "dump-tooling")
+| where isnotnull(reason)
+| eval actor = coalesce(SourceUser, User)
+| eval src = coalesce(SourceImage, Image)
+| eval target_key = if(access_hit=1, src + "|" + ga, src + "|" + cmd)
+| table _time reason EventCode actor src tgt ga cmd CallTrace target_key
+| sort - _time

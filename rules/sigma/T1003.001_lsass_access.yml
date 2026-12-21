@@ -1,0 +1,80 @@
+title: LSASS Memory Access and Credential Dump Tooling
+id: 9f4c2d61-7b3e-4a8d-b2c5-6e1a0d9f4c27
+status: experimental
+description: Detects a process opening a handle to lsass.exe with memory-reading access rights (Sysmon Event 10), or the launch of tools and command lines commonly used to dump LSASS memory (Sysmon Event 1). T1003.001 OS Credential Dumping - LSASS Memory.
+references:
+  - https://attack.mitre.org/techniques/T1003/001/
+  - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1003.001/T1003.001.md
+  - https://learn.microsoft.com/en-us/windows/security/identity-protection/access-control/lsa-protection
+author: Gayatri
+date: 2026/12/21
+tags:
+  - attack.credential_access
+  - attack.t1003.001
+logsource:
+  product: windows
+  service: sysmon
+detection:
+  selection_access:
+    EventID: 10
+    TargetImage|endswith: '\lsass.exe'
+    GrantedAccess:
+      - '0x1010'
+      - '0x1410'
+      - '0x1418'
+      - '0x1438'
+      - '0x143a'
+      - '0x1fffff'
+  filter_known_good:
+    SourceImage|endswith:
+      - '\MsMpEng.exe'
+      - '\splunk\bin\splunkd.exe'
+  filter_system:
+    SourceImage|endswith:
+      - '\Windows\System32\csrss.exe'
+      - '\Windows\System32\wininit.exe'
+      - '\Windows\System32\services.exe'
+      - '\Windows\System32\winlogon.exe'
+      - '\Windows\System32\smss.exe'
+      - '\Windows\System32\taskhostw.exe'
+      - '\Windows\System32\svchost.exe'
+      - '\Windows\System32\lsass.exe'
+  selection_event1:
+    EventID: 1
+  selection_procdump:
+    Image|endswith:
+      - '\procdump.exe'
+      - '\procdump64.exe'
+    CommandLine|contains: 'lsass'
+  selection_rundll32:
+    Image|endswith: '\rundll32.exe'
+  selection_comsvcs:
+    CommandLine|contains: 'comsvcs'
+  selection_minidump:
+    CommandLine|contains: 'minidump'
+  selection_createdump:
+    Image|endswith: '\createdump.exe'
+  selection_outminidump:
+    CommandLine|contains:
+      - 'out-minidump'
+      - 'minidumpwritedump'
+  selection_lsass_word:
+    CommandLine|contains: 'lsass'
+  selection_mimikatz:
+    Image|endswith: '\mimikatz.exe'
+    CommandLine|contains: 'sekurlsa'
+  condition: >-
+    (selection_access and not filter_known_good and not filter_system) or
+    (selection_event1 and (selection_procdump or
+     (selection_rundll32 and selection_comsvcs and selection_minidump) or
+     selection_createdump or
+     (selection_outminidump and selection_lsass_word) or
+     selection_mimikatz))
+falsepositives:
+  - Defender (MsMpEng.exe) does not match the ProcessAccess branch, but other AV/EDR agents opening LSASS with PROCESS_VM_READ can
+  - Splunkd (<Splunk home>\bin\splunkd.exe) opens every process with PROCESS_ALL_ACCESS for resource-usage introspection every 10 seconds; allowlisted by install-path suffix
+  - Core Windows system processes under \Windows\System32 (csrss, wininit, services, winlogon, smss, taskhostw, svchost, lsass) open LSASS with these masks at boot/logon when LSA protection is off; allowlisted by full System32 path
+  - Task Manager "Create dump file", procdump, or Task Manager crash dumps used for legitimate troubleshooting
+  - .NET diagnostic dumps via createdump.exe
+  - Administrators or backup agents reading LSASS memory with debugging tools
+level: high
