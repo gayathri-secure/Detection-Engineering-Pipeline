@@ -35,6 +35,7 @@ log explains the reasoning behind each revision.
 | 2026-12-21 | DE-006 T1003.001 | Validation | LSA protection (`RunAsPPL=2`) blocks memory-read opens (error 5), so branch A was validated with protection temporarily off; branch B validated first, then blocked by Defender (`HackTool:Win32/DumpLsass.H`) |
 | 2026-12-21 | DE-006 T1003.001 | False positive noise | `splunkd.exe` opens every process with `PROCESS_ALL_ACCESS` (~220 rows/hour) and core System32 processes open LSASS at boot when protection is off; both allowlisted by full path suffix |
 | 2026-12-21 | DE-006 T1003.001 | Coverage gap | Path-suffix allowlist would miss malicious code injected into an allowlisted image (e.g. `svchost.exe`); documented as an accepted limitation |
+| 2026-12-21 | DE-006 T1003.001 | Alert deploy + live fire | Stored `alert.expires = 365h` (form unit is hours by default); corrected to `365d`. Temporary PPL-off round produced 2 Event 10 rows (20:34:46); alert fired at 20:45:26 (`result_count=2`, High) and appears in Triggered Alerts (`08b-alert-triggered.png`). Protection restored (`2/2`, reboot 21:11:59) |
 
 ---
 
@@ -906,3 +907,34 @@ miss.
 
 Sigma rule parsed with `yamlcheck.ps1`. See `tests/T1003.001_lsass_access.md`
 for the full record.
+
+---
+
+## 2026-12-21 - DE-006: post-deployment live fire and Triggered Alerts history
+
+**Context.** DE-001 to DE-005 each showed a Triggered Alerts row after
+deployment. DE-006 was deployed at ~20:05 after its validation rows had
+already aged out of the 15-minute alert window, so a second controlled
+protection-off round was run to keep the same standard.
+
+**Observation.** 20:29 reboot with `RunAsPPL=0`; 20:34:46 elevated probe got
+handles for `0x1010` and `0x1FFFFF`; the 20:45:26 scheduled run logged
+`status=success, result_count=2, condition=1` and the Triggered Alerts page
+showed `DE-006 LSASS Memory Access`, `High`, `Scheduled`, `Digest`.
+Restoration (`RunAsPPL=2`, `RunAsPPLBoot=2`, reboot 21:11:59) followed.
+
+**Triggered Alerts is live, not an audit log.** Two visible changes versus the
+18 Dec screenshot (`08-alert-triggered.png`):
+
+- `DE-001` (fired 2026-12-08 14:30) was gone: Splunk defaults to
+  `alerts_max_history = 7d` under `[scheduler]` in `limits.conf`.
+- A new `DE-005` row at 2026-12-21 15:00:47 came from the LSASS test's
+  `rundll32 comsvcs.dll, MiniDump ...` launch, which also matches DE-005.
+
+**Evidence.** Refreshed Triggered Alerts saved as
+`docs/Screenshots/08b-alert-triggered.png`; old `08-alert-triggered.png` kept
+as the earlier snapshot. Alert results: `13b-alert-lsass-results.png`.
+
+**Lesson.** A screenshot of Triggered Alerts is a point-in-time capture. State
+the capture date and retention rule when using it as evidence, and do not
+treat an empty or shorter list as "the alert disappeared".
