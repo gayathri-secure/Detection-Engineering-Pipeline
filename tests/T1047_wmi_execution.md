@@ -92,7 +92,7 @@ run before the 14:15 scheduled search.
 | Step | Time (IST) | Result |
 |---|---|---|
 | Scheduled alert run | 14:15:28 | `result_count=1`, `condition=1` (fired), Digest, High; row added to Triggered Alerts at 14:15:28 (`08b-alert-triggered.png`) |
-| View Results | 14:00–14:15 window | **1 row** (`16b-alert-wmi-results.png`): `reason=wmi-command`, `src=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, `detail` holds the `Invoke-CimMethod ... Win32_Process ... Create ...` command |
+| View Results | 14:00–14:15 window | **1 row** from the alert's View Results: `reason=wmi-command`, `src=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, `detail` holds the `Invoke-CimMethod ... Win32_Process ... Create ...` command |
 
 The `wmi-child` row was **not** in the 14:00–14:15 snapshot (findings #6 and
 #7). Scheduled runs at 14:30:08 and 14:45:21 also returned `result_count=1`
@@ -101,8 +101,10 @@ Alerts rows were created.
 
 Evidence screenshots: `16-detection-wmi.png` (Test 2 validation, 2 rows:
 `wmi-child` and `wmi-command`), `08b-alert-triggered.png` (Triggered Alerts
-with DE-008 High at 14:15:28), `16b-alert-wmi-results.png` (alert View
-Results, 1 event for 14:00–14:15).
+with DE-008 High at 14:15:28), `16b-alert-wmi-results.png` (DE-008 SPL over
+14:15–14:45: 2 caller-only `wmi-command` rows at 14:28:36.371 and
+14:31:57.468), `16c-wmi-recheck.png` (DE-008 SPL over 14:51–14:55:
+`wmi-command` at 14:51:56.349 + `wmi-child` at 14:51:57.692).
 
 ## Test 4 — recheck of the WmiPrvSE child branch
 
@@ -122,6 +124,8 @@ Every `wmi-child` row had `src = C:\Windows\System32\wbem\WmiPrvSE.exe` and
 `detail = cmd.exe /c whoami > C:\Users\analyst\AppData\Local\Temp\de008-*.txt`.
 The combined 14:45–14:55 result was 9 rows: 4 `wmi-child` + 5 `wmi-command`
 (the probe's outer wrapper added one extra `wmi-command`, finding #8).
+Screenshot: `16c-wmi-recheck.png` (2 events in 14:51–14:55: `wmi-command`
+14:51:56.349 and `wmi-child` 14:51:57.692).
 
 ## Findings
 
