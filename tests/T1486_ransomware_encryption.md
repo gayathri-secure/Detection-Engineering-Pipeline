@@ -1,4 +1,4 @@
-# T1486 — Data Encrypted for Impact (ransomware)
+# T1486 - Data Encrypted for Impact (ransomware)
 
 | Field | Value |
 |---|---|
@@ -40,7 +40,7 @@ threshold.
 The result table is `reason Image files events first_seen last_seen actors
 sample_target`.
 
-## Test 1 — baseline against history (Last 7 days)
+## Test 1 - baseline against history (Last 7 days)
 
 **1a. Sysmon Event 11 volume and field check.**
 
@@ -58,12 +58,12 @@ as the final SPL (without `stats`/threshold) was run over **Last 7 days**.
 Result: **0 rows**. No `.akira` or other listed ransomware extension and no
 ransom-note name existed in the retained data before testing.
 
-## Test 2 — safe live test (adapted Atomic T1486 #10, no UAC)
+## Test 2 - safe live test (adapted Atomic T1486 #10, no UAC)
 
 Atomic Red Team `T1486` Test #10 (`Akira Ransomware drop Files with .akira
-Extension and Ransomnote`) writes 100 × 1 MB random files to `C:\` and a note
+Extension and Ransomnote`) writes 100 x 1 MB random files to `C:\` and a note
 to the Desktop; its command requires elevation and touches the system drive
-root. It was adapted to a non-elevated lab simulation: 25 × 1 KB dummy
+root. It was adapted to a non-elevated lab simulation: 25 x 1 KB dummy
 `.akira` files and one `akira_readme.txt` note in
 `C:\Users\analyst\Downloads\de009-test`, with no real encryption.
 
@@ -81,7 +81,7 @@ Set-Content -Path (Join-Path $dir 'akira_readme.txt') -Value 'T1486 lab simulati
 Output: `26` (25 `.akira` + 1 `.txt`). Cleanup
 (`Remove-Item $dir -Recurse -Force`) succeeded after the query.
 
-The DE-009 SPL over **19:19:51–19:34:51 IST** on 2026-12-22 saw **26 events**
+The DE-009 SPL over **19:19:51-19:34:51 IST** on 2026-12-22 saw **26 events**
 and returned **2 rows**:
 
 | `reason` | `Image` | `files` | `events` | `first_seen` | `last_seen` | `actors` | `sample_target` |
@@ -91,17 +91,38 @@ and returned **2 rows**:
 
 Screenshot: `17-detection-ransomware.png` (26 events, 2 result rows).
 
+## Test 3 - alert deployment and live fire
+
+The alert `DE-009 Ransomware File Encryption` was saved in Splunk on
+2026-12-22 at 19:45:27 IST (`create_saved_search` in `audit.log`): Scheduled
+`*/15 * * * *`, Last 15 minutes (`dispatch.earliest_time = -15m`,
+`dispatch.latest_time = now`), Number of Results > 0, Trigger Once, throttle
+60m, `alert.track = 1`, `alert.severity = 4` (High), `alert.expires = 365d`,
+Shared in App.
+
+The safe test script from Test 2 was run again at **19:46:37** (26 new Event
+ID 11 events) inside the 19:45-20:00 window.
+
+| Step | Time (IST) | Result |
+|---|---|---|
+| Alert saved | 19:45:27 | `DE-009 Ransomware File Encryption`, Scheduled `*/15 * * * *`, High, Shared in App |
+| Live test | 19:46:37 | 25 dummy `.akira` files + `akira_readme.txt` in `Downloads\de009-test`; 26 Event ID 11 events; test folder removed after the run (confirmed absent) |
+| Scheduled alert run | 20:00:00 slot (audit `granted` 20:00:00.686), fired 20:01:14 | `result_count=2`, `condition=1` (fired), `suppressed=0`, Digest, High, `run_time=66.9` s; row added to Triggered Alerts at 20:01:14 (`08b-alert-triggered.png`) |
+| View Results | 19:45-20:00 window | **2 rows** (`17b-alert-ransomware-results.png`): `mass-ransom-extension` (25 files / 25 events, `first_seen` = `last_seen` 2026-12-22 19:46:37) and `ransom-note` (1 file / 1 event, 19:46:37), both `Image = C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`, `actors = LAB-HOST\analyst` |
+
 ## Findings
 
 | # | Finding | Action |
 |---|---|---|
 | 1 | SwiftOnSecurity Sysmon config logs FileCreate only for listed paths/extensions; `\Downloads\` is included, while `AppData\Local\Temp` and Desktop are not general FileCreate hits | Test folder placed in `\Downloads\de009-test`; non-elevated and fully logged. Real encryption outside logged paths may be missed (coverage limit) |
-| 2 | Atomic T1486 #10 writes 100 MB to `C:\` root and needs elevation; it would fill the system drive and is not safe as written | Adapted to 25 × 1 KB dummy files + `akira_readme.txt` in `Downloads\de009-test`; same extensions/artifacts, no real encryption, no UAC |
+| 2 | Atomic T1486 #10 writes 100 MB to `C:\` root and needs elevation; it would fill the system drive and is not safe as written | Adapted to 25 x 1 KB dummy files + `akira_readme.txt` in `Downloads\de009-test`; same extensions/artifacts, no real encryption, no UAC |
 | 3 | One execution generated 26 Event ID 11 events; `stats` collapsed them into 2 rows (25 extension + 1 note) | Alert results show one row per `reason`/`Image`, with `files`, `events` and time bounds; threshold on `files >= 20` |
 | 4 | Baseline: 1779 Event ID 11 events, 1676 distinct targets over 7 days; targeted match query 0 rows | Threshold kept at 20 distinct files for the extension branch; note branch single-file |
 | 5 | `TargetFilename` paths use backslashes; SPL derives basename (`split(target,"\\")`) and extension (`split(base,".")`) instead of regex escaping | Deterministic case-insensitive (`lower`) basename/extension; no regex dependency |
 | 6 | `events` equals `files` for this test because each file create is one Event ID 11; `dc(TargetFilename)` is the threshold field | Use `files >= 20`, not `events`, so repeated writes to the same file cannot reach the threshold |
 | 7 | Sysmon attributes the created files to the writing process (`powershell.exe` in the test) and records `LAB-HOST\analyst` in `User` | Grouped by `reason, Image`; `actors` is `values(User)`; if ransomware runs from another process the row shows that image |
+| 8 | Alert saved at 19:45:27; the live test at 19:46:37 landed inside the 19:45-20:00 scheduled window, so the first scheduled run (20:00:00) saw both rows with `suppressed=0` | Launch a live test mid-window after the alert is saved so both branches fall inside one scheduled search; the branch logic needs no time offset (all files are written within the same second) |
+| 9 | The 20:00:00 slot completed at 20:01:14 (`run_time=66.9` s) while DE-008 completed at the same moment (`run_time=62.6` s); individual 19:45 runs took ~6 s | Expected scheduler contention when all 8 alerts start at `:00`; the 15-minute cadence has ample headroom. Triggered Alerts records the fire/completion time (20:01:14), not the scheduled slot (20:00:00) |
 
 ## Coverage limits
 
@@ -134,3 +155,14 @@ Screenshot: `17-detection-ransomware.png` (26 events, 2 result rows).
 - **Single host.** Only local Sysmon FileCreate on this host is queried; file
   encryption on remote SMB shares or other hosts requires the rule/agent on
   those systems.
+
+## Evidence screenshots
+
+- `17-detection-ransomware.png` - Test 2 validation SPL over 19:19:51-19:34:51
+  IST: 26 events, 2 rows (`mass-ransom-extension` with `files=25` and
+  `ransom-note` with `files=1`) at 19:34:39.
+- `17b-alert-ransomware-results.png` - Test 3 live test / DE-009 View Results
+  over 19:45-20:00 IST: 26 events, 2 rows at 19:46:37.
+- `08b-alert-triggered.png` - Triggered Alerts refreshed after the DE-009 fire:
+  top row `DE-009 Ransomware File Encryption`, 2026-12-22 20:01:14 IST, High,
+  Digest, Scheduled (9 rows total).

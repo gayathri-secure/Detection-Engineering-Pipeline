@@ -44,6 +44,10 @@ log explains the reasoning behind each revision.
 | 2026-12-21 | DE-007 T1562.001 | Validation | Tuned SPL over Today (25,715 events) returned 4 rows from the test only; 49 routine 5007 and 20 prior 1116 rows excluded |
 | 2026-12-21 | DE-007 T1562.001 | Alert deploy + live fire | Saved alert DE-007 (Shared in App, High, `*/15 * * * *`, Last 15m, `alert.expires = 365d`). Live fire 22:45:14 produced 2 rows (Sysmon EID 1 `tamper-command`, Defender 5007 `defender-config`); 23:00 scheduled run `result_count=2, condition=1`, Triggered Alerts High (`08b-alert-triggered.png`, `15-alert-defender-tamper-results.png`). Exclusion removed, WinDefend Running |
 | 2026-12-21 | DE-007 T1562.001 | Test timing / flush | 22:20 live fire missed by the 22:30 scheduled run (0 results): the search saw only hot-bucket data flushed up to 22:15:30. Live fire repeated at 22:45 and the 23:00 run fired. No rule change |
+| 2026-12-22 | DE-008 T1047 | Validation | `wmic.exe` is not installed on Windows 11 26H2; validated with a non-elevated `Invoke-CimMethod ... Win32_Process ... Create` call; produced `wmi-command` (caller `powershell.exe`) and `wmi-child` (`WmiPrvSE.exe` child) |
+| 2026-12-22 | DE-008 T1047 | Alert deploy + live fire | Saved DE-008 alert (High, `*/15 * * * *`, Last 15m, throttle 60m). 14:15:28 run fired (`result_count=1`, `condition=1`): only `wmi-command`; recheck showed `wmi-child` arrives 1.3-1.6 s after the caller, so the single row was a window-boundary artifact. 14:30/14:45 runs `suppressed=1` by the 60m throttle. No rule change |
+| 2026-12-22 | DE-009 T1486 | Validation | Sysmon EID 11 baseline over Last 7 days: 1,779 events, 1,676 distinct targets, 45 images; targeted match query 0 rows. Atomic T1486 #10 (100 MB to `C:\`, elevated) adapted to 25 dummy 1 KB `.akira` files + `akira_readme.txt` in `Downloads\de009-test` (no real encryption, no UAC); 26 events -> 2 rows (`mass-ransom-extension` 25 files, `ransom-note` 1 file) |
+| 2026-12-22 | DE-009 T1486 | Alert deploy + live fire | Saved alert `DE-009 Ransomware File Encryption` 19:45:27 (High, `*/15 * * * *`, Last 15m, throttle 60m, Shared in App). Live test 19:46:37 (26 EID 11 events) inside the 19:45-20:00 window; 20:00 scheduled run fired 20:01:14 with `result_count=2`, `condition=1`, `suppressed=0`; Triggered Alerts High (`08b-alert-triggered.png`, `17b-alert-ransomware-results.png`). Test folder removed |
 
 ---
 
@@ -1118,3 +1122,73 @@ the wrapper really did launch the command, but on busy launchers expect two
 **Change.** No rule change. The 14:45-14:55 recheck produced 9 rows across 4
 executions (4 `wmi-child` + 5 `wmi-command`), confirming both branches and
 closing DE-008.
+
+---
+
+## 2026-12-22 - DE-009: ransomware file artifacts without real encryption
+
+**Context.** T1486 (Data Encrypted for Impact) encrypts files and leaves a
+ransom note. Detecting the encryption itself would need file-content or
+entropy inspection, which Sysmon FileCreate (Event ID 11) does not provide.
+The detection uses the visible artifacts instead: a sudden volume of files
+written with known ransomware extensions, and ransom-note filenames.
+
+**Rule design.** One Sigma rule (`T1486_ransomware_file_artifacts.yml`,
+`file_event` / Sysmon EID 11) and one Splunk SPL
+(`T1486_ransomware_encryption.spl`) with two branches:
+
+- `mass-ransom-extension`: at least 20 distinct `TargetFilename` values per
+  creating `Image` in the 15-minute alert window, ending in one of 31
+  documented ransomware extensions (`.akira`, `.locked`, `.lockbit`,
+  `.encrypted`, `.enc`, `.crypt`, ...).
+- `ransom-note`: a single `.txt`, `.hta`, `.html` or `.htm` file whose
+  basename contains `decrypt`, `ransom`, `recover`, `restore`, `your_files`,
+  or `readme` together with `akira`/`decrypt`/`recover`/`restore`.
+
+A single renamed file is a weak signal, so the extension branch is aggregated
+with `stats count as events dc(TargetFilename) as files ... by reason, Image`
+and thresholded on `files >= 20`. Ransom notes are much rarer, so one match
+alerts. The Sigma rule emits one event per file; the SPL performs the
+aggregation and threshold.
+
+**Validation (Test 2).** Sysmon EID 11 baseline over Last 7 days: 1,779
+events, 1,676 distinct targets, 45 images, 3 users. The targeted match query
+returned 0 rows, so no listed extension or note name existed in retained data
+before testing. Atomic T1486 #10 (Akira: 100 x 1 MB files in `C:\` plus a
+Desktop note) needs elevation and would fill the system drive, so it was
+adapted: 25 x 1 KB dummy files `dummy_01.akira` ... `dummy_25.akira` plus
+`akira_readme.txt` in `Downloads\de009-test` (inside the `\Downloads\` include
+of the SwiftOnSecurity Sysmon config). No real encryption, no UAC. The SPL
+returned 26 events and 2 rows at 19:34:39 (`17-detection-ransomware.png`); the
+test folder was removed.
+
+**Alert deployment and fire.** `DE-009 Ransomware File Encryption` was saved
+on 2026-12-22 at 19:45:27 IST (`create_saved_search` in `audit.log`):
+Scheduled `*/15 * * * *`, Last 15 minutes (`dispatch.earliest_time = -15m`,
+`dispatch.latest_time = now`), Number of Results > 0, Trigger Once, throttle
+60m, `alert.track = 1`, High, `alert.expires = 365d`, Shared in App.
+
+| Step | Time (IST) | Result |
+|---|---|---|
+| Live test | 19:46:37 | 26 EID 11 events (25 `.akira` + `akira_readme.txt`) inside the 19:45-20:00 window |
+| Scheduled run (20:00 slot) | granted 20:00:00.686, fired 20:01:14 | `result_count=2`, `condition=1`, `suppressed=0`, `run_time=66.9` s, Digest, High; Triggered Alerts row 20:01:14 (`08b-alert-triggered.png`) |
+| View Results (19:45-20:00) | ~20:02 | 2 rows: `mass-ransom-extension` (25 files / 25 events), `ransom-note` (1 file / 1 event), both `first_seen`/`last_seen` 19:46:37, `Image=powershell.exe`, `actors=LAB-HOST\analyst` (`17b-alert-ransomware-results.png`) |
+
+The test folder was removed after the live test (confirmed absent).
+
+**Observations.** (1) Both branches were written in the same second, so the
+15-minute window captured the pair without the boundary problem seen in DE-008
+(where the child arrived ~1.5 s after the caller). (2) The 20:00 slot took
+66.9 s for DE-009 and 62.6 s for DE-008 (vs ~3-6 s when the host is idle),
+while the 19:45 slot took ~6 s for DE-008; most likely scheduler/indexer
+contention when all eight alerts start together. The alert still fired inside
+the slot, and the 15-minute cadence has ample headroom. (3) The threshold uses
+`files` (distinct `TargetFilename`), not `events`, so repeatedly writing the
+same file cannot reach 20. (4) `16b`/`17b` View Results screenshots are
+snapshots of the scheduled job's results; no ad-hoc rerun was needed.
+
+**Change.** No rule change after testing. Coverage limits are recorded in the
+test doc: FileCreate only logs configured paths/extensions (`\Downloads\` is
+included, most user folders are not), the extension list is finite, the
+threshold is 20 distinct files per 15 minutes per image, and T1490
+(shadow-copy deletion / backup destruction) is not covered.
