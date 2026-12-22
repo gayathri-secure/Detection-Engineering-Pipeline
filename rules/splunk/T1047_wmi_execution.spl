@@ -1,0 +1,16 @@
+index=main sourcetype=XmlWinEventLog source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=1
+| eval proc = lower(mvindex(split(coalesce(Image, ""), "\\"), -1))
+| eval parent = lower(coalesce(ParentImage, ""))
+| eval cmd = lower(coalesce(CommandLine, ""))
+| eval wmi_child = if(like(parent, "%\\wmiprvse.exe") AND NOT proc IN ("wmiprvse.exe", "wmiapsrv.exe", "werfault.exe", "conhost.exe", "taskhostw.exe", "dllhost.exe"), 1, 0)
+| eval wmi_cmd = if((like(cmd, "%invoke-cimmethod%") OR like(cmd, "%invoke-wmimethod%")) AND like(cmd, "%win32_process%") AND like(cmd, "%create%"), 1, 0)
+| eval wmi_cmd = if(like(cmd, "%wmic%") AND like(cmd, "%process%") AND like(cmd, "%call%") AND like(cmd, "%create%"), 1, wmi_cmd)
+| eval wmi_cmd = if(like(cmd, "%[wmiclass]%") AND like(cmd, "%win32_process%") AND like(cmd, "%create%"), 1, wmi_cmd)
+| eval reason = case(wmi_child=1, "wmi-child", wmi_cmd=1, "wmi-command")
+| where isnotnull(reason)
+| eval actor = coalesce(User, "")
+| eval src = if(wmi_child=1, ParentImage, Image)
+| eval detail = CommandLine
+| eval target_key = if(wmi_child=1, "wmi-child|" + proc, "wmi-command|" + lower(Image) + "|" + cmd)
+| table _time reason EventCode actor src detail target_key
+| sort - _time
