@@ -1,0 +1,86 @@
+title: Ransomware File Encryption Artifacts
+id: 62ac47e8-a9f7-47ab-b3ff-7b92cd35cdcc
+status: experimental
+description: >-
+  Detects file-creation artifacts of ransomware (T1486 Data Encrypted for
+  Impact) through Sysmon Event ID 11: files written with common ransomware
+  extensions (including .akira) and ransom-note filenames. The Sigma rule
+  emits one event per file; the Splunk alert thresholds the extension branch
+  at 20 distinct files in 15 minutes and keeps the note branch per note.
+references:
+  - https://attack.mitre.org/techniques/T1486/
+  - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1486/T1486.md
+  - https://www.cisa.gov/stopransomware/ransomware-guide
+author: Gayatri
+date: 2026/12/22
+tags:
+  - attack.impact
+  - attack.t1486
+logsource:
+  category: file_event
+  product: windows
+detection:
+  selection_ransom_extension:
+    TargetFilename|endswith:
+      - '.akira'
+      - '.locked'
+      - '.lockbit'
+      - '.encrypted'
+      - '.enc'
+      - '.crypt'
+      - '.crypted'
+      - '.conti'
+      - '.ryk'
+      - '.dharma'
+      - '.phobos'
+      - '.wcry'
+      - '.wncry'
+      - '.zepto'
+      - '.cerber'
+      - '.locky'
+      - '.revil'
+      - '.sodinokibi'
+      - '.maze'
+      - '.ragnar'
+      - '.avos'
+      - '.mallox'
+      - '.blackcat'
+      - '.royal'
+      - '.clop'
+      - '.blackbasta'
+      - '.rhysida'
+      - '.babuk'
+      - '.hive'
+      - '.blackmatter'
+      - '.darkside'
+  selection_note_ext:
+    TargetFilename|endswith:
+      - '.txt'
+      - '.hta'
+      - '.html'
+      - '.htm'
+  selection_note_keyword:
+    TargetFilename|contains:
+      - 'decrypt'
+      - 'ransom'
+      - 'recover'
+      - 'restore'
+      - 'your_files'
+  selection_note_readme:
+    TargetFilename|contains: 'readme'
+  selection_note_readme_family:
+    TargetFilename|contains:
+      - 'akira'
+      - 'decrypt'
+      - 'recover'
+      - 'restore'
+  condition: >-
+    selection_ransom_extension or
+    (selection_note_ext and
+      (selection_note_keyword or
+        (selection_note_readme and selection_note_readme_family)))
+falsepositives:
+  - Backup, archive or encryption software that writes .enc or .crypted files
+  - Downloaded software archives containing README or decrypt/recover helper text files
+  - Security testing or file-encryption lab scripts (expected in this lab)
+level: high

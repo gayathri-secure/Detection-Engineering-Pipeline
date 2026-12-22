@@ -1,0 +1,13 @@
+index=main sourcetype=XmlWinEventLog source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=11
+| eval target = lower(coalesce(TargetFilename, ""))
+| eval base = mvindex(split(target, "\\"), -1)
+| eval ext = "." + mvindex(split(base, "."), -1)
+| eval is_ext = if(ext IN (".akira", ".locked", ".lockbit", ".encrypted", ".enc", ".crypt", ".crypted", ".conti", ".ryk", ".dharma", ".phobos", ".wcry", ".wncry", ".zepto", ".cerber", ".locky", ".revil", ".sodinokibi", ".maze", ".ragnar", ".avos", ".mallox", ".blackcat", ".royal", ".clop", ".blackbasta", ".rhysida", ".babuk", ".hive", ".blackmatter", ".darkside"), 1, 0)
+| eval is_note = if(ext IN (".txt", ".hta", ".html", ".htm") AND (like(base, "%decrypt%") OR like(base, "%ransom%") OR like(base, "%recover%") OR like(base, "%restore%") OR like(base, "%your_files%") OR (like(base, "%readme%") AND (like(base, "%akira%") OR like(base, "%decrypt%") OR like(base, "%recover%") OR like(base, "%restore%")))), 1, 0)
+| where is_ext=1 OR is_note=1
+| eval reason = if(is_note=1, "ransom-note", "mass-ransom-extension")
+| eval actor = coalesce(User, "")
+| stats count as events dc(TargetFilename) as files earliest(_time) as first_seen latest(_time) as last_seen latest(TargetFilename) as sample_target values(actor) as actors by reason, Image
+| where reason="ransom-note" OR (reason="mass-ransom-extension" AND files >= 20)
+| eval first_seen = strftime(first_seen, "%Y-%m-%d %H:%M:%S"), last_seen = strftime(last_seen, "%Y-%m-%d %H:%M:%S")
+| table reason Image files events first_seen last_seen actors sample_target
