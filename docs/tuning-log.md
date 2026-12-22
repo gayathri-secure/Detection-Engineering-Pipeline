@@ -48,6 +48,9 @@ log explains the reasoning behind each revision.
 | 2026-12-22 | DE-008 T1047 | Alert deploy + live fire | Saved DE-008 alert (High, `*/15 * * * *`, Last 15m, throttle 60m). 14:15:28 run fired (`result_count=1`, `condition=1`): only `wmi-command`; recheck showed `wmi-child` arrives 1.3-1.6 s after the caller, so the single row was a window-boundary artifact. 14:30/14:45 runs `suppressed=1` by the 60m throttle. No rule change |
 | 2026-12-22 | DE-009 T1486 | Validation | Sysmon EID 11 baseline over Last 7 days: 1,779 events, 1,676 distinct targets, 45 images; targeted match query 0 rows. Atomic T1486 #10 (100 MB to `C:\`, elevated) adapted to 25 dummy 1 KB `.akira` files + `akira_readme.txt` in `Downloads\de009-test` (no real encryption, no UAC); 26 events -> 2 rows (`mass-ransom-extension` 25 files, `ransom-note` 1 file) |
 | 2026-12-22 | DE-009 T1486 | Alert deploy + live fire | Saved alert `DE-009 Ransomware File Encryption` 19:45:27 (High, `*/15 * * * *`, Last 15m, throttle 60m, Shared in App). Live test 19:46:37 (26 EID 11 events) inside the 19:45-20:00 window; 20:00 scheduled run fired 20:01:14 with `result_count=2`, `condition=1`, `suppressed=0`; Triggered Alerts High (`08b-alert-triggered.png`, `17b-alert-ransomware-results.png`). Test folder removed |
+| 2026-12-22 | DE-010 T1021.001 | Validation | Sysmon EID 1 baseline + filter validated for `mstsc.exe`; EID 3 to port 3389 produced no event for a refused connect or for `127.0.0.1` (Sysmon config excludes loopback); validated EID 3 over IPv6 loopback `[::1]` with a local listener. Final SPL: 4 rows (3 `rdp-client`, 1 `rdp-network`) after `Initiated = true` filtered out the listener-side `powershell.exe` EID 3 row |
+| 2026-12-22 | DE-010 T1021.001 | Scope | Windows 11 Home host has RDP server disabled (`fDenyTSConnections = 1`, no 3389 listener); inbound RDP logon detection (Security 4624 type 10/7, 4625, TerminalServices 1149/21) excluded from the rule and recorded as a coverage limit |
+| 2026-12-22 | DE-010 T1021.001 | Alert deploy + live fire | Saved `DE-010 RDP Client Activity` 20:46:22 (Medium, `*/15 * * * *`, Last 15m, throttle 60m, Shared in App). Live IPv6-loopback test between 20:47 and 21:00 (2 events: EID 1 + EID 3) inside the 20:45-21:00 window; 21:00 scheduled run `condition=1` at 21:00:11.324, fired 21:00:11.424 with `result_count=2`, `suppressed=0`, `run_time=9.52` s; Triggered Alerts Medium/Digest (`08b-alert-triggered.png`, `18b-alert-rdp-results.png`). `mstsc` stopped, no files created |
 
 ---
 
@@ -1192,3 +1195,82 @@ test doc: FileCreate only logs configured paths/extensions (`\Downloads\` is
 included, most user folders are not), the extension list is finite, the
 threshold is 20 distinct files per 15 minutes per image, and T1490
 (shadow-copy deletion / backup destruction) is not covered.
+
+---
+
+## 2026-12-22 - DE-010: outbound RDP client detection on a host without an RDP server
+
+**Context.** The final stretch scenario is T1021.001 Remote Services: Remote
+Desktop Protocol (lateral movement). The lab host is Windows 11 Home with the
+RDP server disabled (`fDenyTSConnections = 1`, no listener on 3389), so inbound
+RDP logons cannot be generated. The outbound/client side matches Atomic
+T1021.001 #1 behaviour (an attacker on a compromised host launching `mstsc.exe`
+towards another machine over TCP 3389) and is testable locally.
+
+**Rule design.** Two Sigma rules because the signals come from different
+Sysmon event types: `T1021.001_rdp_client.yml` (`process_creation`, EID 1,
+image basename in `mstsc.exe`, `msrdc.exe`, `wfreerdp.exe`, `xfreerdp.exe`,
+`rdesktop.exe`) and `T1021.001_rdp_network.yml` (`network_connection`, EID 3,
+`DestinationPort: 3389`, `Initiated: 'true'`). One Splunk SPL
+(`T1021.001_rdp_activity.spl`) unions them into reasons `rdp-client` and
+`rdp-network`, with `detail` holding the full command line for client rows or
+`DestinationIp:DestinationPort initiated=<bool>` for network rows. Severity is
+Medium because RDP is common administration traffic; this host's 7-day
+baseline had 0 matches.
+
+**Validation (Test 2).** Sysmon EID 3 telemetry over Last 7 days showed
+multiple destination ports/IPs and both `Initiated` values populated; the
+targeted baseline query returned 0 rows. Atomic T1021.001 #1 uses `cmdkey`
+for a stored credential then `mstsc /v:<host>`; the lab kept only the `mstsc`
+launch toward localhost (no `cmdkey`, no credentials, no remote target).
+Three rounds were needed:
+
+1. `mstsc /v:127.0.0.1` with nothing listening -> EID 1 only; a refused TCP
+   connection produced no EID 3.
+2. A PowerShell `TcpListener` on `127.0.0.1:3389` accepted the connection
+   (`connection accepted`), but Sysmon still wrote no EID 3 because the
+   SwiftOnSecurity config excludes `DestinationIp 127.0.0.1` in the
+   NetworkConnect exclude block.
+3. A listener on IPv6 loopback `[::1]:3389` plus `mstsc /v:[::1]` succeeded:
+   EID 1 at 20:31:51.286 and EID 3 at 20:31:54.142 (`mstsc.exe` to
+   `0:0:0:0:0:0:0:1:3389`, `Initiated=true`). `::1` is not in the exclude list
+   (`fe80:0:0:0...` is).
+
+The raw query returned 5 events; the extra row was `powershell.exe` (the
+listener accepting the connection) with `Initiated=false`. Adding
+`Initiated = true` removed it: the final SPL returned 4 rows (3 `rdp-client` +
+1 `rdp-network`) at 20:37 (`18-detection-rdp.png`). This mirrors the DE-008
+finding that one action can create a caller-side and a child/server-side event;
+the rule keeps the client side only.
+
+**Alert deployment and fire.** `DE-010 RDP Client Activity` was saved on
+2026-12-22 at 20:46:22 IST (`create_saved_search`), sharing/metadata updated
+at 20:47:43 (`update_saved_search`, owner `admin`): Scheduled `*/15 * * * *`,
+Last 15 minutes (`dispatch.earliest_time = -15m`, `dispatch.latest_time = now`),
+Number of Results > 0, Digest mode, throttle 60m, `alert.track = 1`, Medium,
+`alert.expires = 365d`, Shared in App.
+
+| Step | Time (IST) | Result |
+|---|---|---|
+| Live test | between 20:47 and 21:00 | IPv6 loopback `mstsc /v:[::1]` + listener; 2 events (EID 1 + EID 3) inside the 20:45-21:00 window |
+| Scheduled run (21:00 slot) | granted 21:00:00.731, fired 21:00:11.424 | `condition=1` at 21:00:11.324, `result_count=2`, `suppressed=0`, `run_time=9.520` s, Digest, Medium; audit completion 21:00:20.612 (`total_run_time=9.67`, `event_count=2`) |
+| Triggered Alerts | 21:00:11 | `DE-010 RDP Client Activity` row, Medium, Digest, Scheduled; list 10 rows (`08b-alert-triggered.png`) |
+| View Results (20:45-21:00) | after 21:00 | 2 rows: `rdp-network` (EID 3) and `rdp-client` (EID 1), both `mstsc.exe`, actor `LAB-HOST\analyst` (`18b-alert-rdp-results.png`) |
+
+**Observations.** (1) Medium and Digest are Splunk's defaults, so the stanza
+does not store `alert.severity` / `alert.digest_mode` keys for DE-010; the
+`alert_fired` audit (`severity=3`, `digest_mode=1`, `triggered_alerts=1`) and
+Triggered Alerts confirm the effective values. (2) The IPv6 loopback trick
+validated the EID 3 branch without editing Sysmon or listening on a non-loopback
+interface; on a real network a remote target on TCP 3389 is not excluded by the
+config. (3) Both events fell in the same 15-minute window; the alert fired on
+the first scheduled slot after deployment. (4) The 60m alert-level throttle now
+suppresses DE-010 until ~22:00; no further test launches are needed.
+
+**Change.** No rule change after testing. Coverage limits are recorded in the
+test doc: outbound/client side only (inbound RDP logon events need an RDP
+server host), fixed port 3389 for `rdp-network` (non-default RDP ports and RD
+Gateway are not covered), five known client process names for `rdp-client`,
+Sysmon config loopback/filter exclusions, no session/credential outcome, and
+legitimate administrator RDP use will alert (allowlist by user/parent/schedule
+in production).
