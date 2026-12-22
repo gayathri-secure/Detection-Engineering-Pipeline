@@ -1,0 +1,32 @@
+title: RDP Client Process Execution
+id: f18396c9-8fc8-4faa-8629-c8314ace5d2d
+status: experimental
+description: >-
+  Detects execution of Remote Desktop Protocol client processes (mstsc.exe,
+  Windows App msrdc.exe, FreeRDP, rdesktop). Adversaries on a compromised
+  Windows host can use the built-in RDP client to connect to other systems
+  for lateral movement (T1021.001 Remote Services - Remote Desktop Protocol).
+references:
+  - https://attack.mitre.org/techniques/T1021/001/
+  - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1021.001/T1021.001.md
+author: Gayatri
+date: 2026/12/22
+tags:
+  - attack.lateral_movement
+  - attack.t1021.001
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_image:
+    Image|endswith:
+      - '\mstsc.exe'
+      - '\msrdc.exe'
+      - '\wfreerdp.exe'
+      - '\xfreerdp.exe'
+      - '\rdesktop.exe'
+  condition: selection_image
+falsepositives:
+  - Legitimate administrator or user Remote Desktop sessions
+  - IT support and helpdesk launching mstsc.exe
+level: medium

@@ -1,0 +1,28 @@
+title: Outbound Network Connection to RDP Port 3389
+id: bd22c63a-911f-4013-bb68-88935bcf60f0
+status: experimental
+description: >-
+  Detects outbound network connections to TCP port 3389 from a Windows host
+  (Sysmon Event ID 3 with Initiated true). Covers RDP clients that do not
+  match the known client process names and network tooling using RDP for
+  lateral movement (T1021.001 Remote Services - Remote Desktop Protocol).
+references:
+  - https://attack.mitre.org/techniques/T1021/001/
+  - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1021.001/T1021.001.md
+author: Gayatri
+date: 2026/12/22
+tags:
+  - attack.lateral_movement
+  - attack.t1021.001
+logsource:
+  category: network_connection
+  product: windows
+detection:
+  selection_rdp:
+    DestinationPort: 3389
+    Initiated: 'true'
+  condition: selection_rdp
+falsepositives:
+  - Legitimate Remote Desktop client connections
+  - Vulnerability scanners and asset inventory tools connecting to port 3389
+level: medium

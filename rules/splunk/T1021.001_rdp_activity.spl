@@ -1,0 +1,12 @@
+index=main sourcetype=XmlWinEventLog source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" (EventCode=1 OR EventCode=3)
+| eval proc = lower(mvindex(split(coalesce(Image, ""), "\\"), -1))
+| eval rdp_client = if(EventCode=1 AND proc IN ("mstsc.exe", "msrdc.exe", "wfreerdp.exe", "xfreerdp.exe", "rdesktop.exe"), 1, 0)
+| eval rdp_net = if(EventCode=3 AND tonumber(DestinationPort)=3389 AND lower(tostring(Initiated))="true", 1, 0)
+| where rdp_client=1 OR rdp_net=1
+| eval reason = if(rdp_client=1, "rdp-client", "rdp-network")
+| eval actor = coalesce(User, "")
+| eval src = Image
+| eval detail = if(rdp_client=1, CommandLine, coalesce(DestinationIp, "") + ":" + tostring(DestinationPort) + " initiated=" + tostring(Initiated))
+| eval target_key = if(rdp_client=1, "rdp-client|" + lower(Image) + "|" + lower(coalesce(CommandLine, "")), "rdp-network|" + lower(Image) + "|" + lower(coalesce(DestinationIp, "")) + ":" + tostring(DestinationPort))
+| table _time reason EventCode actor src detail target_key
+| sort - _time
