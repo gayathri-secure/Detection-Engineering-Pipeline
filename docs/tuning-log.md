@@ -1037,3 +1037,84 @@ full schedule cycle or run the SPL once in the UI (which forces the hot bucket
 to flush) before concluding the alert did not work. Check the dispatch
 `search.log` / `info.csv` `_bytes_read` and `_scan_count` to see whether a
 zero-result run actually searched the time window.
+
+---
+
+## 2026-12-22 - DE-008: WMI execution needs the caller and the child
+
+**Design.** T1047 on Windows 11 26H2 has no `wmic.exe`; the modern interface
+is PowerShell CIM/WMI (`Invoke-CimMethod -ClassName Win32_Process -MethodName
+Create ...` or `Invoke-WmiMethod ... win32_process ... create`). One SPL and
+one Sigma rule (Sysmon Event 1 only) carry two branches:
+
+- `wmi-command` - caller command line contains `Invoke-CimMethod` /
+  `Invoke-WmiMethod` + `Win32_Process` + `Create`, or `wmic` + `process` +
+  `call` + `create`, or `[wmiclass]` + `Win32_Process` + `Create`.
+- `wmi-child` - a process whose `ParentImage` ends in `\WmiPrvSE.exe`,
+  excluding the small system allowlist (`WmiPrvSE.exe`, `WmiApSrv.exe`,
+  `WerFault.exe`, `conhost.exe`, `taskhostw.exe`, `dllhost.exe`).
+
+`wmi-command` records the attempt at launch time and fires even if the WMI
+call fails; it depends on the cmdlet string being visible on the caller's
+command line (missed when typed into an existing shell, placed in a script,
+or encoded). `wmi-child` records the result regardless of how WMI was called,
+and is the branch administrators and management software can also trigger.
+
+**Baseline.** Tuned SPL over Last 7 days on 2026-12-22 returned 0 rows. No
+benign `WmiPrvSE.exe` children were present; the allowlist was not exercised
+by real management tooling on this single host.
+
+**Live test (manual equivalent of Atomic T1047 #5).** `wmic.exe` is not
+installed, so `Win32_Process.Create` was called through a non-elevated
+`powershell.exe -NoProfile -Command "Invoke-CimMethod ..."` at about 13:56
+IST. Splunk returned 2 rows: `wmi-child`
+(`src=C:\Windows\System32\wbem\WmiPrvSE.exe`,
+`detail=cmd.exe /c whoami > ...\de008-test.txt`) and `wmi-command` (caller
+`powershell.exe`). The command created `de008-test.txt` containing
+`lab-host\analyst`.
+
+**Alert deployment and fire.** `DE-008 Windows WMI Execution` saved on
+2026-12-22 (created 14:05:56, updated 14:07:35 IST): Scheduled `*/15 * * * *`,
+Last 15 minutes, Number of Results > 0, Trigger Once, throttle 60m,
+`alert.track=1`, High, `alert.expires=365d`, Shared in App.
+
+| Step | Time (IST) | Result |
+|---|---|---|
+| Scheduled run 1 | 14:15:28 | `result_count=1`, `condition=1`, Digest, High; Triggered Alerts row 14:15:28 |
+| View Results (14:00-14:15) | 14:18 | 1 row: `wmi-command` (caller `powershell.exe`) |
+| Scheduled run 2 | 14:30:08 | `result_count=1`, `condition=1`, `suppressed=1` (60m throttle) |
+| Scheduled run 3 | 14:45:21 | `result_count=1`, `condition=1`, `suppressed=1` (60m throttle) |
+
+**Finding: the 14:15 firing captured only `wmi-command`, not `wmi-child`.**
+Recheck over 14:45-14:55 after the alert was live showed each full execution
+producing both rows again, with the child 1.3-1.6 s after the caller:
+
+| Caller `wmi-command` (IST) | Child `wmi-child` (IST) | Gap |
+|---|---|---|
+| 14:47:20.326 (outer PowerShell) and 14:47:22.012 (inner `powershell.exe`) | 14:47:23.649 | 1.637 s from inner caller |
+| 14:49:54.949 | 14:49:56.515 | 1.566 s |
+| 14:50:14.308 | 14:50:15.803 | 1.495 s |
+| 14:51:56.349 | 14:51:57.692 | 1.343 s |
+
+This makes the 14:15 single-row result a window-boundary artifact: the caller
+`powershell.exe` Event 1 is written when the test starts, while the
+`WmiPrvSE.exe` child is not created until PowerShell has started and the CIM
+call completes ~1.5 s later. A test launched in the last ~2 s of a 15-minute
+window puts the caller inside the window and the child just after the end
+(the 13:56 validation had both rows in one 15-minute range). The 14:30 and
+14:45 scheduled runs also fired on caller rows at 14:28:36 and 14:31:57, but
+added no Triggered Alerts entry because of the 60m throttle. Operational
+calibration: launch live tests at least ~3 s before a window boundary, or
+mid-window, so caller and child fall inside the same scheduled search.
+
+**Second finding: substring matches can duplicate `wmi-command`.** My probe
+ran through a wrapper PowerShell whose own command line contained the nested
+`Invoke-CimMethod ... Win32_Process ... Create` text, so both the wrapper
+process (14:47:20.326) and the inner `powershell.exe` (14:47:22.012) matched
+`wmi-command`, plus the child. That is normal with substring matching because
+the wrapper really did launch the command, but on busy launchers expect two
+`wmi-command` rows. `target_key` is kept for grouping, not deduplication.
+
+**Change.** No rule change. The 14:45-14:55 recheck produced 9 rows across 4
+executions (4 `wmi-child` + 5 `wmi-command`), confirming both branches and
+closing DE-008.

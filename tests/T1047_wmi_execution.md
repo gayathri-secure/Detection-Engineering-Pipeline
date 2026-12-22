@@ -78,6 +78,51 @@ Splunk result over the last 15 minutes: **2 events**.
 Two rows from one execution is by design: one for the caller (`wmi-command`)
 and one for the process WMI created (`wmi-child`).
 
+## Test 3 — alert deployment and live fire
+
+The alert `DE-008 Windows WMI Execution` was saved in Splunk on 2026-12-22
+(created 14:05:56, updated 14:07:35 IST): Scheduled `*/15 * * * *`, Last 15
+minutes (`dispatch.earliest_time = -15m`, `dispatch.latest_time = now`),
+Number of Results > 0, Trigger Once, throttle 60m, `alert.track = 1`,
+`alert.severity = 4` (High), `alert.expires = 365d`, Shared in App.
+
+A live fire with the same non-elevated `Invoke-CimMethod` command as Test 2 was
+run before the 14:15 scheduled search.
+
+| Step | Time (IST) | Result |
+|---|---|---|
+| Scheduled alert run | 14:15:28 | `result_count=1`, `condition=1` (fired), Digest, High; row added to Triggered Alerts at 14:15:28 (`08b-alert-triggered.png`) |
+| View Results | 14:00–14:15 window | **1 row** (`16b-alert-wmi-results.png`): `reason=wmi-command`, `src=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, `detail` holds the `Invoke-CimMethod ... Win32_Process ... Create ...` command |
+
+The `wmi-child` row was **not** in the 14:00–14:15 snapshot (findings #6 and
+#7). Scheduled runs at 14:30:08 and 14:45:21 also returned `result_count=1`
+and `condition=1` but `suppressed=1` by the 60m throttle, so no new Triggered
+Alerts rows were created.
+
+Evidence screenshots: `16-detection-wmi.png` (Test 2 validation, 2 rows:
+`wmi-child` and `wmi-command`), `08b-alert-triggered.png` (Triggered Alerts
+with DE-008 High at 14:15:28), `16b-alert-wmi-results.png` (alert View
+Results, 1 event for 14:00–14:15).
+
+## Test 4 — recheck of the WmiPrvSE child branch
+
+After the 1-row firing I re-ran the SPL ad hoc over `14:45–14:55` (no rule
+change). I ran one non-elevated probe (`de008-probe.txt`, deleted afterwards)
+and repeated the Test 2 command three times. Every execution produced the
+`wmi-child` row, with the child written 1.3–1.6 s after the caller:
+
+| Run | Caller `wmi-command` (IST) | Child `wmi-child` (IST) | Gap |
+|---|---|---|---|
+| Manual probe | 14:47:20.326 (outer PowerShell) and 14:47:22.012 (inner `powershell.exe`) | 14:47:23.649 | 1.637 s from inner caller |
+| Run 1 | 14:49:54.949 | 14:49:56.515 | 1.566 s |
+| Run 2 | 14:50:14.308 | 14:50:15.803 | 1.495 s |
+| Run 3 | 14:51:56.349 | 14:51:57.692 | 1.343 s |
+
+Every `wmi-child` row had `src = C:\Windows\System32\wbem\WmiPrvSE.exe` and
+`detail = cmd.exe /c whoami > C:\Users\analyst\AppData\Local\Temp\de008-*.txt`.
+The combined 14:45–14:55 result was 9 rows: 4 `wmi-child` + 5 `wmi-command`
+(the probe's outer wrapper added one extra `wmi-command`, finding #8).
+
 ## Findings
 
 | # | Finding | Action |
@@ -87,6 +132,10 @@ and one for the process WMI created (`wmi-child`).
 | 3 | One WMI execution produced 2 rows (`wmi-command` for the caller, `wmi-child` for the `cmd.exe` spawned by `WmiPrvSE.exe`) | Expected; `View Results` should show both |
 | 4 | Historical baseline over Last 7 days was 0 rows; no benign `WmiPrvSE.exe` children were observed on this host | Allowlist (`WmiPrvSE`, `WmiApSrv`, `WerFault`, `conhost`, `taskhostw`, `dllhost`) not yet exercised by real benign events; tune if management/monitoring software is installed |
 | 5 | `wmi-child` uses `ParentImage` `C:\Windows\System32\WmiPrvSE.exe`; the child path stays in `Image` and the full command line in `CommandLine` | `src` = parent path on the child branch, caller `Image` on the command branch |
+| 6 | `wmi-child` Event 1 is written ~1.3–1.6 s after `wmi-command` (PowerShell startup + CIM call) | A test launched in the last ~2 s of a 15-minute window puts the caller inside and the child just after the window end; start the test at least 3 s before the boundary or mid-window |
+| 7 | First live fire (14:00–14:15 window) fired at 14:15:28 with `result_count=1`; View Results had only `wmi-command` | No rule change. Test 4 recheck (14:47–14:52) produced both rows on every run when the pair was inside one window; single-row firing was a window-boundary artifact, not a rule defect |
+| 8 | A wrapper PowerShell whose command line embeds the nested `Invoke-CimMethod ... Win32_Process ... Create` text also matches `wmi-command` (probe: wrapper 14:47:20.326 + inner 14:47:22.012 + child 14:47:23.649) | Substring matching by design; the wrapper really did launch the command. `target_key` groups rows but no dedupe; expect an extra caller row from launchers |
+| 9 | Scheduled runs at 14:30:08 and 14:45:21 returned `result_count=1`, `condition=1`, `suppressed=1`; Triggered Alerts kept only the 14:15:28 entry | Expected 60m alert-level throttle behavior; not a detection failure |
 
 ## Coverage limits
 
