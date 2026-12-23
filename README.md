@@ -209,7 +209,7 @@ Step-by-step configuration, the UF `inputs.conf`/`outputs.conf` examples, alert 
 - Defender blocked several positive tests on this host (DE-002 certutil, DE-003 atomic, DE-005 scriptlet, DE-006 repeat dumps). Those branches never ran live here, but I kept them for hosts with different protection settings.
 - Coverage limits are listed for each detection in the test records and the [detection catalog](docs/detection-catalog.md). The main gaps: DE-010 covers outbound/client RDP only (this is Windows 11 Home with the RDP server disabled); DE-009 does not cover T1490 or unknown ransomware extensions; DE-004 does not cover Startup folders; DE-006's path allowlist is an accepted limitation; DE-007's configuration branch only matches security-relevant `New_Value` changes.
 - The Sigma and Splunk rules were written and tested together. This is not an automatic Sigma-to-Splunk converter. The Splunk-only parts (4698 XML branch, 20-file threshold, multi-source unions) live in SPL and are listed in the catalog.
-- Screenshots come from the lab host and were sanitized before publication to remove account and host identifiers.
+- Screenshots come from the lab host and were sanitized before publication to remove account and host identifiers. Text records use `LAB-HOST\analyst` (or lowercase `lab-host\analyst`) in place of the original host and account.
 
 ---
 
