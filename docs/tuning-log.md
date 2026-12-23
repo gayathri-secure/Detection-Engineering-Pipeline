@@ -51,6 +51,8 @@ log explains the reasoning behind each revision.
 | 2026-12-22 | DE-010 T1021.001 | Validation | Sysmon EID 1 baseline + filter validated for `mstsc.exe`; EID 3 to port 3389 produced no event for a refused connect or for `127.0.0.1` (Sysmon config excludes loopback); validated EID 3 over IPv6 loopback `[::1]` with a local listener. Final SPL: 4 rows (3 `rdp-client`, 1 `rdp-network`) after `Initiated = true` filtered out the listener-side `powershell.exe` EID 3 row |
 | 2026-12-22 | DE-010 T1021.001 | Scope | Windows 11 Home host has RDP server disabled (`fDenyTSConnections = 1`, no 3389 listener); inbound RDP logon detection (Security 4624 type 10/7, 4625, TerminalServices 1149/21) excluded from the rule and recorded as a coverage limit |
 | 2026-12-22 | DE-010 T1021.001 | Alert deploy + live fire | Saved `DE-010 RDP Client Activity` 20:46:22 (Medium, `*/15 * * * *`, Last 15m, throttle 60m, Shared in App). Live IPv6-loopback test between 20:47 and 21:00 (2 events: EID 1 + EID 3) inside the 20:45-21:00 window; 21:00 scheduled run `condition=1` at 21:00:11.324, fired 21:00:11.424 with `result_count=2`, `suppressed=0`, `run_time=9.52` s; Triggered Alerts Medium/Digest (`08b-alert-triggered.png`, `18b-alert-rdp-results.png`). `mstsc` stopped, no files created |
+| 2026-12-23 | DE-003 T1053.005 | False positive | Microsoft Office Click-to-Run registered 9 tasks with `schtasks.exe /Create ... /XML "C:\ProgramData\Microsoft\ClickToRun\..."`; the `programdata` token matched the XML definition path. Excluded Office Click-to-Run registration in SPL (`office_c2r`) and Sigma (`filter_office_clicktorun`); tuned SPL over 12/23 14:15-14:30 returned 0 rows, 12/16 20:45-21:05 returned 2 rows; live DE-003 updated |
+| 2026-12-23 | DE-004 T1547.001 | Deployment drift | Live DE-004 saved search still ran the pre-12/18 SPL without the `\ProgramData\Package Cache\` exclusion, so the same `VC_redist` RunOnce pattern fired again at 14:30:41 (2 rows). Live alert updated to repo SPL; tuned SPL over Last 7 days returned 3 rows, all 12/16 test rows, none from 12/17 or 12/23 installer writes |
 
 ---
 
@@ -1274,3 +1276,91 @@ Gateway are not covered), five known client process names for `rdp-client`,
 Sysmon config loopback/filter exclusions, no session/credential outcome, and
 legitimate administrator RDP use will alert (allowlist by user/parent/schedule
 in production).
+
+---
+
+## 2026-12-23 - DE-003 and DE-004: Microsoft Office Click-to-Run false positives
+
+**Context.** Two alerts fired during routine host maintenance with no
+attacker activity: `DE-004 Registry Run Key Persistence` at 14:30:41 IST
+(`result_count=2`) and `DE-003 Suspicious Scheduled Task Creation` at
+14:30:53 IST (`result_count=9`). Both scheduled runs evaluated 14:15-14:30.
+The Triggered Alerts history showed both as Medium/Digest scheduled fires.
+
+**Observation.** Host telemetry placed a Microsoft Office Click-to-Run update
+at 14:19-14:31 IST: Office wrote `FrequentOfficeUpdateSchedule.xml`,
+`ServiceWatcherSchedule.xml` and `PushRegistrationTask.xml` under
+`C:\Program Files\Common Files\Microsoft Shared\ClickToRun\` at 14:29:26-28,
+and MsiInstaller logged VC++ Redistributable and Office 16 Click-to-Run
+Extensibility Component transactions from 14:29 to 14:31.
+
+The DE-003 scheduled job result file contained nine Sysmon Event ID 1 rows,
+all `schtasks.exe /Create` registering Microsoft Office tasks with `/XML`
+under `C:\ProgramData\Microsoft\ClickToRun\{9AC08E99-230B-47e8-9721-4577B7F124EA}\`:
+
+```
+schtasks.exe /Create /tn "Microsoft\Office\Office Feature Updates C2R Client Logon" /XML "C:\ProgramData\Microsoft\ClickToRun\{...}\Microsoft_Office_Office Feature Updates C2R Client Logon.xml"
+schtasks.exe /Create /tn "Microsoft\Office\Office Feature Updates C2R Client" /XML "C:\ProgramData\Microsoft\ClickToRun\{...}\Microsoft_Office_Office Feature Updates C2R Client.xml"
+schtasks.exe /Create /tn "Microsoft\Office\Office Startup Maintenance" /XML "C:\ProgramData\Microsoft\ClickToRun\{...}\Microsoft_Office_Office Startup Maintenance.xml"
+schtasks.exe /Create /tn "Microsoft\Office\Office Actions Server" /XML "C:\ProgramData\Microsoft\ClickToRun\{...}\Microsoft_Office_Office Actions Server.xml"
+schtasks.exe /Create /tn "Microsoft\Office\Office Performance Monitor" /XML "C:\ProgramData\Microsoft\ClickToRun\{...}\Microsoft_Office_Office Performance Monitor.xml"
+schtasks.exe /Create /tn "Microsoft\Office\Office Feature Updates Logon" /XML "C:\ProgramData\Microsoft\ClickToRun\{...}\Microsoft_Office_Office Feature Updates Logon.xml"
+schtasks.exe /Create /tn "Microsoft\Office\Office Feature Updates" /XML "C:\ProgramData\Microsoft\ClickToRun\{...}\Microsoft_Office_Office Feature Updates.xml"
+```
+
+The DE-004 scheduled job result file contained two Sysmon Event ID 13 rows
+written by the Visual C++ Redistributable installer running as `SYSTEM` from
+`C:\Windows\Temp\{...}\.be\`:
+
+| Image | TargetObject | Details | writer_hit / value_hit |
+|---|---|---|---|
+| `VC_redist.x86.exe` | `HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce\{0e4ccf1b-d073-4cfe-8a24-e86185719b56}` | `"C:\ProgramData\Package Cache\{0e4ccf1b-...}\VC_redist.x86.exe" /burn.runonce` | 0 / 1 |
+| `VC_redist.x64.exe` | `HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce\{91ee571b-0e8a-4c65-9eaf-2e2f5fc60c00}` | `"C:\ProgramData\Package Cache\{91ee571b-...}\VC_redist.x64.exe" /burn.runonce` | 0 / 1 |
+
+**Analysis.**
+
+1. DE-003: the `schtasks.exe` branch tests the whole command line for the
+   `programdata` location token. `/XML` names the task definition file, not a
+   task action, so the Office Click-to-Run definition path matched even though
+   the registered tasks were ordinary signed Office maintenance tasks.
+2. DE-004: the 12/18 tuning already added the Package Cache exclusion, but
+   only to the repository SPL and Sigma rule. The live saved search still
+   contained `| where writer_hit = 1 OR value_hit = 1`, so `value_hit=1` on the
+   installer cache path alerted again. This was the same false positive as
+   12/17, not a new rule defect.
+3. Comparing the `search` values in
+   `Splunk\etc\apps\search\local\savedsearches.conf` with `rules\splunk\*.spl`
+   exposed the drift: DE-003 (pre-fix) and DE-004 were stale on the live
+   alerts, and DE-001, DE-002 and DE-005 ran older output variants than the
+   repository SPL (table/columns only, not selection logic).
+
+**Change.**
+
+- DE-003: added `office_c2r` to the SPL. A `schtasks.exe /Create` row with
+  `/XML`, task name under `\Microsoft\Office\`, XML path under
+  `\ProgramData\Microsoft\ClickToRun\` and `.xml` is excluded from the Sysmon
+  branch; the 4698 branch is unchanged. Sigma adds
+  `filter_office_clicktorun` and excludes it in `condition`.
+- DE-004: no repository rule change. The live saved search was replaced with
+  the repository SPL (including the Package Cache exclusion) on 2026-12-23 at
+  15:33:11 IST.
+- DE-003: live saved search replaced with the tuned SPL on 2026-12-23 at
+  15:33:29 IST.
+
+**Verification.**
+
+| Check | Time range | Result |
+|---|---|---|
+| Tuned DE-003 SPL | 2026-12-23 14:15-14:30 | 0 rows (nine Office rows excluded) |
+| Tuned DE-003 SPL | 2026-12-16 20:45-21:05 | 2 rows: Sysmon EventCode 1 + Security 4698 for `SOCLAB-T1053-manual`, `task_cmd = powershell.exe` |
+| Tuned DE-004 SPL | Last 7 days (2026-12-16 14:30 to 2026-12-23 15:29) | 3 rows, all 12/16 validation writes: `socks5_powershell` (22:59:39 and 23:09:26) and `Atomic Red Team` (23:01:33); no rows from the 12/17 or 12/23 `VC_redist` writes |
+
+Both live saved searches were saved successfully and their `search` values now
+match the repository SPL. The few expected-result screenshots were not stored
+in the repository; the validation results were confirmed live in Splunk.
+
+**Lesson.** Update the live alert in the same change as the rule, and check
+`savedsearches.conf` against the repo SPL after every tune. A rule that only
+exists in Git is not deployed. Also, a path token inside a command-line switch
+(`/XML`) is not reliable on its own: the switch value may be a definition file
+rather than a path that ran.

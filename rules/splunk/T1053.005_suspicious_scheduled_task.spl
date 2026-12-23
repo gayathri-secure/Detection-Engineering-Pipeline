@@ -5,8 +5,9 @@ index=main sourcetype=XmlWinEventLog (source="XmlWinEventLog:Microsoft-Windows-S
 | eval task_xml = replace(task_xml, "&gt;", ">")
 | eval task_xml = replace(task_xml, "&amp;", "&")
 | eval xml = lower(task_xml)
+| eval office_c2r = if(proc = "schtasks.exe" AND like(cmd, "%/create%") AND like(cmd, "%/xml%") AND like(cmd, "%microsoft\\office\\%") AND like(cmd, "%\\programdata\\microsoft\\clicktorun\\%") AND like(cmd, "%.xml%"), 1, 0)
 | eval suspicious = if(
-      (proc = "schtasks.exe" AND like(cmd, "%/create%") AND
+      (proc = "schtasks.exe" AND office_c2r = 0 AND like(cmd, "%/create%") AND
         (like(cmd, "%powershell%") OR like(cmd, "%iex%") OR like(cmd, "%frombase64string%")
          OR like(cmd, "%-enc %") OR like(cmd, "%mshta%") OR like(cmd, "%rundll32%")
          OR like(cmd, "%users\public%") OR like(cmd, "%appdata%") OR like(cmd, "%\temp%")
