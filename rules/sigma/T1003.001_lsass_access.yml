@@ -6,7 +6,7 @@ references:
   - https://attack.mitre.org/techniques/T1003/001/
   - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1003.001/T1003.001.md
   - https://learn.microsoft.com/en-us/windows/security/identity-protection/access-control/lsa-protection
-author: Gayatri
+author: Gayathri
 date: 2026/12/21
 tags:
   - attack.credential_access

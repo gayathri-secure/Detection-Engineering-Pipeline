@@ -14,7 +14,7 @@ references:
   - https://learn.microsoft.com/en-us/defender-endpoint/troubleshoot-microsoft-defender-antivirus
   - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/builtin/windefend/win_defender_config_change_exclusion_added.yml
   - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/builtin/windefend/win_defender_suspicious_features_tampering.yml
-author: Gayatri
+author: Gayathri
 date: 2026/12/21
 tags:
   - attack.defense_evasion

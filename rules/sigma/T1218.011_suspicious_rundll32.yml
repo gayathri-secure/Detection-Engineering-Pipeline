@@ -5,7 +5,7 @@ description: Detects rundll32.exe execution with command lines typical of proxy 
 references:
   - https://attack.mitre.org/techniques/T1218/011/
   - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1218.011/T1218.011.md
-author: Gayatri
+author: Gayathri
 date: 2026/12/17
 tags:
   - attack.defense_evasion

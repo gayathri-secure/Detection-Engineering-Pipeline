@@ -9,7 +9,7 @@ description: >-
 references:
   - https://attack.mitre.org/techniques/T1021/001/
   - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1021.001/T1021.001.md
-author: Gayatri
+author: Gayathri
 date: 2026/12/22
 tags:
   - attack.lateral_movement

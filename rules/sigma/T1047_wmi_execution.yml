@@ -12,7 +12,7 @@ references:
   - https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1047/T1047.md
   - https://learn.microsoft.com/en-us/powershell/module/cimcmdlets/invoke-cimmethod
   - https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/create-method-in-class-win32-process
-author: Gayatri
+author: Gayathri
 date: 2026/12/22
 tags:
   - attack.execution
