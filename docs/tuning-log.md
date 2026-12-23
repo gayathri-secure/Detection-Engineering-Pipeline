@@ -53,6 +53,7 @@ log explains the reasoning behind each revision.
 | 2026-12-22 | DE-010 T1021.001 | Alert deploy + live fire | Saved `DE-010 RDP Client Activity` 20:46:22 (Medium, `*/15 * * * *`, Last 15m, throttle 60m, Shared in App). Live IPv6-loopback test between 20:47 and 21:00 (2 events: EID 1 + EID 3) inside the 20:45-21:00 window; 21:00 scheduled run `condition=1` at 21:00:11.324, fired 21:00:11.424 with `result_count=2`, `suppressed=0`, `run_time=9.52` s; Triggered Alerts Medium/Digest (`08b-alert-triggered.png`, `18b-alert-rdp-results.png`). `mstsc` stopped, no files created |
 | 2026-12-23 | DE-003 T1053.005 | False positive | Microsoft Office Click-to-Run registered 9 tasks with `schtasks.exe /Create ... /XML "C:\ProgramData\Microsoft\ClickToRun\..."`; the `programdata` token matched the XML definition path. Excluded Office Click-to-Run registration in SPL (`office_c2r`) and Sigma (`filter_office_clicktorun`); tuned SPL over 12/23 14:15-14:30 returned 0 rows, 12/16 20:45-21:05 returned 2 rows; live DE-003 updated |
 | 2026-12-23 | DE-004 T1547.001 | Deployment drift | Live DE-004 saved search still ran the pre-12/18 SPL without the `\ProgramData\Package Cache\` exclusion, so the same `VC_redist` RunOnce pattern fired again at 14:30:41 (2 rows). Live alert updated to repo SPL; tuned SPL over Last 7 days returned 3 rows, all 12/16 test rows, none from 12/17 or 12/23 installer writes |
+| 2026-12-23 | DE-001, DE-002, DE-004, DE-005 | Deployment drift audit | Compared all 10 live saved searches with `rules/splunk/*.spl`. DE-001, DE-002 and DE-005 replaced with the final repo SPL (15:39:18, 15:39:40, 15:40:01 IST; output columns only); DE-003 re-saved 15:33:29 and DE-004 15:33:11. All 10 live searches now match the repository |
 
 ---
 
@@ -1346,6 +1347,10 @@ written by the Visual C++ Redistributable installer running as `SYSTEM` from
   15:33:11 IST.
 - DE-003: live saved search replaced with the tuned SPL on 2026-12-23 at
   15:33:29 IST.
+- DE-001, DE-002 and DE-005: live saved searches replaced with the repository
+  SPL at 15:39:18, 15:39:40 and 15:40:01 IST. No selection logic changed; the
+  output tables now match the final repository rules. All 10 live saved
+  searches were compared with `rules/splunk/*.spl` and match exactly.
 
 **Verification.**
 
@@ -1356,8 +1361,10 @@ written by the Visual C++ Redistributable installer running as `SYSTEM` from
 | Tuned DE-004 SPL | Last 7 days (2026-12-16 14:30 to 2026-12-23 15:29) | 3 rows, all 12/16 validation writes: `socks5_powershell` (22:59:39 and 23:09:26) and `Atomic Red Team` (23:01:33); no rows from the 12/17 or 12/23 `VC_redist` writes |
 
 Both live saved searches were saved successfully and their `search` values now
-match the repository SPL. The few expected-result screenshots were not stored
-in the repository; the validation results were confirmed live in Splunk.
+match the repository SPL. The DE-001, DE-002 and DE-005 updates followed the
+same way; all 10 deployed alerts now match `rules/splunk/*.spl`. The few
+expected-result screenshots were not stored in the repository; the validation
+results were confirmed live in Splunk.
 
 **Lesson.** Update the live alert in the same change as the rule, and check
 `savedsearches.conf` against the repo SPL after every tune. A rule that only
