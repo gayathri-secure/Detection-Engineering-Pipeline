@@ -224,3 +224,9 @@ Step-by-step configuration, the UF `inputs.conf`/`outputs.conf` examples, alert 
 | [dashboards/detection_engineering_pipeline.xml](dashboards/detection_engineering_pipeline.xml) | Dashboard source |
 | [tests/](tests/) | One evidence-backed test record per detection |
 | [docs/Screenshots/](docs/Screenshots/) | Evidence screenshots (ingestion, validation, alert fires, dashboard) |
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE).
